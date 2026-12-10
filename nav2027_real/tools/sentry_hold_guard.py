@@ -41,7 +41,7 @@ def main():
     pub_spin = node.create_publisher(Float32, "/nav_spin_wz", 10)
     pub_idle = node.create_publisher(Float32, "/nav_idle_spin_wz", 10)
 
-    state = {"na": False, "gh": False}
+    state = {"na": None, "gh": None}
     node.create_subscription(Bool, "/nav_active", lambda m: state.__setitem__("na", bool(m.data)), 10)
     node.create_subscription(Bool, "/gicp_healthy", lambda m: state.__setitem__("gh", bool(m.data)), 10)
 
@@ -50,8 +50,10 @@ def main():
         raise SystemExit("navigate_to_pose action server unavailable")
 
     t0 = time.monotonic()
-    while time.monotonic() - t0 < 2.5 and not buf.can_transform("map", "base_link", rclpy.time.Time()):
+    while time.monotonic() - t0 < 3.0:
         rclpy.spin_once(node, timeout_sec=0.05)
+        if state["na"] is not None and state["gh"] is not None and buf.can_transform("map", "base_link", rclpy.time.Time()):
+            break
 
     def get_xy():
         tf = buf.lookup_transform("map", "base_link", rclpy.time.Time())
