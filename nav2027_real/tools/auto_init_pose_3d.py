@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Global 3D-verified initial pose estimator for small_gicp_relocalization.
+"""Global or spawn-ROI 3D-verified initial pose estimator for small_gicp_relocalization.
 
 Matches ~1s of live /cloud_registered_odom wall points (0.2 < z < 1.2 m) against
 the prior 3D PCD via 2D correlation + 3D KD-tree verification, then publishes
 the corresponding map->base_link pose on /initialpose. Never touches /cmd_vel.
+
+For 180-degree symmetric competition arenas (e.g. official RMUL 2027 12x8 m),
+pass --roi-x/--roi-y/--roi-radius (or --side red|blue with official presets)
+to restrict the search to your own team spawn zone and prevent 180-deg flips.
 """
 
 import argparse
@@ -27,6 +31,13 @@ DEFAULT_PCD = os.path.join(
     os.path.expanduser("~"),
     "nav2027_real/maps3d/corridor_20261211_040302/map_3d_clean.pcd",
 )
+
+# Preset spawn centers (map frame) for official RMUL 2027 12x8m map & current arena map
+SIDE_PRESETS = {
+    "arena_spawn": (0.00, -0.40, 2.2),
+    "rmul2027_red": (7.50, 2.05, 2.2),
+    "rmul2027_blue": (1.50, -7.45, 2.2),
+}
 
 
 def load_pcd_xyz(path):
@@ -57,8 +68,24 @@ def main():
     parser.add_argument("--min-pts", type=int, default=35000)
     parser.add_argument("--collect-sec", type=float, default=2.5)
     parser.add_argument("--angle-step", type=int, default=3)
+    parser.add_argument("--preset", choices=sorted(SIDE_PRESETS.keys()), default=None,
+                        help="Restrict search to a known spawn zone preset to prevent 180-deg symmetry flips")
+    parser.add_argument("--roi-x", type=float, default=None, help="Spawn ROI center X in map frame")
+    parser.add_argument("--roi-y", type=float, default=None, help="Spawn ROI center Y in map frame")
+    parser.add_argument("--roi-radius", type=float, default=0.0, help="Spawn ROI search radius in meters (0=global)")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+
+    roi_x, roi_y, roi_r = args.roi_x, args.roi_y, args.roi_radius
+    if args.preset is not None:
+        px, py, pr = SIDE_PRESETS[args.preset]
+        if roi_x is None:
+            roi_x = px
+        if roi_y is None:
+            roi_y = py
+        if roi_r <= 0.0:
+            roi_r = pr
+    use_roi = (roi_x is not None) and (roi_y is not None) and (roi_r > 0.0)
 
     mp = load_pcd_xyz(args.pcd)
     mp_w = mp[(mp[:, 2] > 0.20) & (mp[:, 2] < 1.20)]
@@ -99,6 +126,10 @@ def main():
         rclpy.shutdown()
         raise SystemExit("TF odom->base_link unavailable")
 
+    ox = ob.transform.translation.x
+    oy = ob.transform.translation.y
+    oyaw = yaw_of(ob.transform.rotation)
+
     arr = np.array([(p[0], p[1], p[2]) for p in pts], dtype=np.float32)
     arr_w = arr[(arr[:, 2] > 0.20) & (arr[:, 2] < 1.20)]
     vox = np.unique(np.floor(arr_w / 0.15).astype(np.int32), axis=0) * 0.15 + 0.075
@@ -129,10 +160,34 @@ def main():
         tmpl[((ry / res).astype(np.int32) - ty0).clip(0, th - 1),
              ((rx / res).astype(np.int32) - tx0).clip(0, tw - 1)] = 1.0
         corr = cv2.matchTemplate(score_map, tmpl, cv2.TM_CCORR)
-        _, max_val, _, max_loc = cv2.minMaxLoc(corr)
+
+        if use_roi:
+            # Restrict map->base_link position to within roi_r of (roi_x, roi_y)
+            ch, cw = corr.shape
+            off_x = ox * c - oy * s
+            off_y = ox * s + oy * c
+            xs_mb = xmin + (np.arange(cw, dtype=np.float32) - tx0) * res + off_x
+            ys_mb = ymin + (np.arange(ch, dtype=np.float32) - ty0) * res + off_y
+            dx = xs_mb[None, :] - roi_x
+            dy = ys_mb[:, None] - roi_y
+            in_roi = (dx * dx + dy * dy) <= (roi_r * roi_r)
+            if not np.any(in_roi):
+                continue
+            corr_masked = np.where(in_roi, corr, -1.0)
+            _, max_val, _, max_loc = cv2.minMaxLoc(corr_masked)
+            if max_val < 0.0:
+                continue
+        else:
+            _, max_val, _, max_loc = cv2.minMaxLoc(corr)
+
         mx = xmin + (max_loc[0] - tx0) * res
         my = ymin + (max_loc[1] - ty0) * res
         candidates.append((float(max_val), mx, my, deg))
+
+    if not candidates:
+        node.destroy_node()
+        rclpy.shutdown()
+        raise SystemExit(f"No valid candidates found inside ROI ({roi_x}, {roi_y}, r={roi_r})")
 
     candidates.sort(reverse=True)
     tree = cKDTree(mp_w)
@@ -159,15 +214,13 @@ def main():
     h15, _, val, mx, my, deg, med, h30 = best
     rad = math.radians(deg)
     c, s = math.cos(rad), math.sin(rad)
-    ox = ob.transform.translation.x
-    oy = ob.transform.translation.y
-    oyaw = yaw_of(ob.transform.rotation)
     mb_x = mx + ox * c - oy * s
     mb_y = my + ox * s + oy * c
     mb_yaw = math.atan2(math.sin(rad + oyaw), math.cos(rad + oyaw))
 
+    roi_tag = f" ROI=({roi_x:.2f},{roi_y:.2f},r={roi_r:.1f}m)" if use_roi else " GLOBAL"
     print(
-        f"[auto_init_pose_3d] map->odom=({mx:+.2f}, {my:+.2f}, {deg:+d}deg) "
+        f"[auto_init_pose_3d]{roi_tag} map->odom=({mx:+.2f}, {my:+.2f}, {deg:+d}deg) "
         f"map->base_link=({mb_x:+.2f}, {mb_y:+.2f}, {math.degrees(mb_yaw):+.1f}deg) "
         f"med3D={med:.3f}m <15cm={h15*100:.1f}% <30cm={h30*100:.1f}%",
         flush=True,
