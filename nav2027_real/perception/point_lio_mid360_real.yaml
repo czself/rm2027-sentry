@@ -1,0 +1,94 @@
+# Point-LIO real-hardware profile: inverted Mid-360 on the gimbal (corridor Sim2Real).
+#
+# Inverted mounting contract:
+#   - The 180 deg inversion is expressed by the launch static TF
+#     base_link -> front_mid360 (default roll=pi), NOT by extrinsic_R.
+#   - extrinsic_T/R below remain the factory lidar->IMU extrinsic of the Mid-360.
+#   - gravity/gravity_init are the LIO world-frame gravity reference and stay
+#     [0, 0, -9.81].  Point-LIO estimates the initial body rotation from the
+#     stationary IMU mean_acc (ImuProcess::Set_init), so an upside-down IMU is
+#     aligned automatically.  Do not flip gravity to +9.81 here.
+#   - pcd_save_en MUST stay false (long-run OOM).  tf_send_en MUST stay false:
+#     odom_base_bridge is the only publisher of odom->base_link.
+#   - scan_bodyframe_pub_en MUST stay true: cloud_registered_body (frame "body")
+#     is the C++ deskewed scan consumed by pointcloud_to_laserscan.
+/**:
+  ros__parameters:
+    use_sim_time: false
+
+    use_imu_as_input: false
+    prop_at_freq_of_imu: true
+    check_satu: true
+    init_map_size: 10
+    point_filter_num: 2
+    space_down_sample: true
+    filter_size_surf: 0.15
+    filter_size_map: 0.15
+    ivox_nearby_type: 6
+    runtime_pos_log_enable: false
+
+    common:
+      lid_topic: livox/lidar
+      imu_topic: livox/imu
+      con_frame: false
+      con_frame_num: 1
+      cut_frame: false
+      cut_frame_time_interval: 0.1
+      time_diff_lidar_to_imu: 0.0
+
+    prior_pcd:
+      enable: false
+      prior_pcd_map_path: ""
+      init_pose: [0.0, 0.0, 0.0]
+
+    preprocess:
+      lidar_type: 1          # Livox CustomMsg
+      scan_line: 4           # Mid-360
+      timestamp_unit: 3      # ns
+      blind: 0.1
+
+    mapping:
+      imu_en: true
+      extrinsic_est_en: false
+      imu_time_inte: 0.005   # 200 Hz Mid-360 IMU
+      lidar_time_inte: 0.1
+      satu_acc: 3.0          # g units (acc_norm=1.0)
+      satu_gyro: 35.0        # rad/s
+      acc_norm: 1.0
+      lidar_meas_cov: 0.01
+      acc_cov_output: 500.0
+      gyr_cov_output: 1000.0
+      b_acc_cov: 0.0001
+      b_gyr_cov: 0.0001
+      imu_meas_acc_cov: 0.01
+      imu_meas_omg_cov: 0.01
+      gyr_cov_input: 0.01
+      acc_cov_input: 0.1
+      plane_thr: 0.1
+      match_s: 81.0
+      ivox_grid_resolution: 0.5
+      # World-frame gravity reference.  Inverted IMU alignment is handled by
+      # mean_acc in Set_init; see the file header.
+      gravity: [0.0, 0.0, -9.810]
+      gravity_init: [0.0, 0.0, -9.810]
+      # Factory Mid-360 lidar->IMU extrinsic (from the upstream mid360.yaml).
+      # The 180 deg gimbal inversion is NOT part of this transform.
+      extrinsic_T: [-0.011, -0.02329, 0.04412]
+      extrinsic_R: [1.0, 0.0, 0.0,
+                    0.0, 1.0, 0.0,
+                    0.0, 0.0, 1.0]
+
+    odometry:
+      # Publish odometry in the scan callback without waiting for the map
+      # downsampler; odom_base_bridge consumes it at the LIO rate.
+      publish_odometry_without_downsample: true
+
+    publish:
+      path_en: false
+      scan_publish_en: true
+      scan_bodyframe_pub_en: true
+      tf_send_en: false
+
+    pcd_save:
+      pcd_save_en: false
+      interval: -1

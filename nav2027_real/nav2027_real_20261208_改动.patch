@@ -1,0 +1,326 @@
+--- a/run_real_nav.sh
++++ b/run_real_nav.sh
+@@ -459,8 +459,8 @@
+     local waiter="$HERE/tools/wait_for_gicp.py"
+     [[ -f "$waiter" ]] || fail "[$mode] missing GICP readiness checker: $waiter"
+     if ! timeout "$timeout_s" python3 "$waiter" --label "$mode" \
+-        --timeout "$timeout_s" --consecutive 5; then
+-        fail "[$mode] GICP did not produce five fresh consecutive accepted registrations; Nav2 未启动"
++        --timeout "$timeout_s" --consecutive 5 --require-nav-inputs; then
++        fail "[$mode] GICP or fresh /scan, /odometry, /map, map->base_link readiness failed; Nav2 未启动"
+     fi
+ }
+ 
+--- a/tools/wait_for_gicp.py
++++ b/tools/wait_for_gicp.py
+@@ -8,14 +8,18 @@
+ import rclpy
+ from rclpy.duration import Duration
+ from rclpy.node import Node
+-from rclpy.qos import DurabilityPolicy, QoSProfile
++from rclpy.qos import (DurabilityPolicy, QoSProfile,
++                       ReliabilityPolicy)
+ from rclpy.time import Time
++from nav_msgs.msg import OccupancyGrid, Odometry
++from sensor_msgs.msg import LaserScan
+ from std_msgs.msg import Bool, String
+ from tf2_ros import Buffer, TransformException, TransformListener
+ 
+ 
+ class GicpReadiness(Node):
+-    def __init__(self, consecutive, quality_timeout, health_timeout):
++    def __init__(self, consecutive, quality_timeout, health_timeout,
++                 require_nav_inputs):
+         super().__init__('wait_for_gicp_readiness')
+         self.required = consecutive
+         self.quality_timeout = quality_timeout
+@@ -26,9 +30,19 @@
+         self.accepted_sequence = 0
+         self.last_accepted_total = -1
+         self.last_reason = 'awaiting_registration'
++        self.require_nav_inputs = require_nav_inputs
++        self.scan_wall = 0.0
++        self.scan_sequence = 0
++        self.odom_wall = 0.0
++        self.map_received = False
+         health_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
++        scan_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
++        map_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+         self.create_subscription(Bool, '/gicp_healthy', self.on_health, health_qos)
+         self.create_subscription(String, '/gicp_quality', self.on_quality, 10)
++        self.create_subscription(LaserScan, '/scan', self.on_scan, scan_qos)
++        self.create_subscription(Odometry, '/odometry', self.on_odometry, 10)
++        self.create_subscription(OccupancyGrid, '/map', self.on_map, map_qos)
+         self.tf_buffer = Buffer()
+         self.tf_listener = TransformListener(self.tf_buffer, self)
+ 
+@@ -36,6 +50,28 @@
+         self.health = bool(message.data)
+         self.health_wall = time.monotonic()
+ 
++    def on_scan(self, message):
++        valid = (message.header.frame_id == 'base_link' and
++                 len(message.ranges) > 0 and message.angle_increment > 0.0)
++        if valid:
++            self.scan_wall = time.monotonic()
++            self.scan_sequence += 1
++        else:
++            self.scan_sequence = 0
++
++    def on_odometry(self, message):
++        if (message.header.frame_id == 'odom' and
++                message.child_frame_id == 'base_link' and
++                (message.header.stamp.sec != 0 or
++                 message.header.stamp.nanosec != 0)):
++            self.odom_wall = time.monotonic()
++
++    def on_map(self, message):
++        if (message.header.frame_id == 'map' and
++                message.info.width > 0 and message.info.height > 0 and
++                len(message.data) == message.info.width * message.info.height):
++            self.map_received = True
++
+     def on_quality(self, message):
+         self.quality_wall = time.monotonic()
+         try:
+@@ -78,6 +114,22 @@
+         except TransformException:
+             self.last_reason = 'map_to_odom_unavailable'
+             return False
++        if self.require_nav_inputs:
++            if self.scan_sequence < 3 or now - self.scan_wall > 1.0:
++                self.last_reason = 'fresh_scan_missing'
++                return False
++            if not self.map_received:
++                self.last_reason = 'map_data_missing'
++                return False
++            if self.odom_wall == 0.0 or now - self.odom_wall > 0.5:
++                self.last_reason = 'odometry_stale'
++                return False
++            try:
++                self.tf_buffer.lookup_transform(
++                    'map', 'base_link', Time(), timeout=Duration(seconds=0.05))
++            except TransformException:
++                self.last_reason = 'map_to_base_link_unavailable'
++                return False
+         return True
+ 
+ 
+@@ -88,12 +140,15 @@
+     parser.add_argument('--consecutive', type=int, default=5)
+     parser.add_argument('--quality-timeout', type=float, default=1.5)
+     parser.add_argument('--health-timeout', type=float, default=0.5)
++    parser.add_argument('--require-nav-inputs', action='store_true',
++                        help='also require fresh /scan, /odometry, /map, and map->base_link TF')
+     args = parser.parse_args()
+     if args.timeout <= 0 or args.consecutive < 1 or args.quality_timeout <= 0 or args.health_timeout <= 0:
+         parser.error('timeouts must be positive and consecutive must be at least one')
+ 
+     rclpy.init()
+-    node = GicpReadiness(args.consecutive, args.quality_timeout, args.health_timeout)
++    node = GicpReadiness(args.consecutive, args.quality_timeout,
++                         args.health_timeout, args.require_nav_inputs)
+     deadline = time.monotonic() + args.timeout
+     last_status = 0.0
+     result = 2
+@@ -101,18 +156,19 @@
+         while rclpy.ok() and time.monotonic() < deadline:
+             rclpy.spin_once(node, timeout_sec=0.05)
+             if node.ready():
+-                print('[%s] GICP has %d fresh accepted registrations, healthy heartbeat, '
+-                      'and map->odom TF; localization gate passed' %
++                print('[%s] GICP accepted sequence %d, healthy heartbeat, '
++                      'map->odom and required navigation inputs are fresh; gate passed' %
+                       (args.label, args.consecutive), flush=True)
+                 result = 0
+                 break
+             now = time.monotonic()
+             if now - last_status >= 5.0:
+                 last_status = now
+-                print('[%s] waiting for GICP: accepted_sequence=%d/%d reason=%s health=%s' %
++                print('[%s] waiting: accepted_sequence=%d/%d reason=%s health=%s scan_sequence=%d' %
+                       (args.label, node.accepted_sequence, args.consecutive,
+                        node.last_reason,
+-                       str(node.health) if node.health is not None else 'unknown'),
++                       str(node.health) if node.health is not None else 'unknown',
++                       node.scan_sequence),
+                       flush=True)
+         if result != 0:
+             print('[%s] GICP readiness timed out; Nav2 must remain stopped' %
+--- a/perception/odom_base_bridge.py
++++ b/perception/odom_base_bridge.py
+@@ -113,6 +113,11 @@
+             'publish_odom_tf', True).value)
+         self.publish_body_tf = bool(self.declare_parameter(
+             'publish_body_tf', True).value)
++        self.max_output_rate = float(self.declare_parameter(
++            'max_output_rate', 50.0).value)
++        if self.max_output_rate <= 0.0:
++            raise ValueError('max_output_rate must be positive')
++        self.min_output_period = 1.0 / self.max_output_rate
+ 
+         # base_link -> sensor mounting, same values as the static TF.
+         self.q_base_sensor = _quat_from_euler(
+@@ -125,7 +130,7 @@
+         self.pub = self.create_publisher(Odometry, '/odometry', 20)
+         self.tf_broadcaster = TransformBroadcaster(self)
+         self.sub = self.create_subscription(
+-            Odometry, self.odom_topic, self.callback, 50)
++            Odometry, self.odom_topic, self.callback, 10)
+ 
+         self.get_logger().info(
+             'bridge: %s -> /odometry; odom=%s base=%s body=%s; '
+@@ -146,6 +151,11 @@
+                 self._warned_no_stamp = True
+             stamp = self.get_clock().now().to_msg()
+ 
++        now_s = self._stamp_seconds(stamp)
++        if (self.last is not None and
++                now_s - self.last[3] < self.min_output_period):
++            return
++
+         p = msg.pose.pose.position
+         q = msg.pose.pose.orientation
+         q_w_body = _normalize_quat((q.x, q.y, q.z, q.w))
+@@ -161,7 +171,6 @@
+         x, y = p_w_base[0], p_w_base[1]
+ 
+         vx_body = vy_body = wz = 0.0
+-        now_s = self._stamp_seconds(stamp)
+         if self.last is not None:
+             dt = now_s - self.last[3]
+             if 0.0 < dt <= 0.5:
+--- a/perception/cloud_to_odom.py
++++ b/perception/cloud_to_odom.py
+@@ -150,7 +150,30 @@
+         return np.column_stack(
+             [arr['x'], arr['y'], arr['z']]).astype(np.float64)
+ 
+-    def _make_xyz_cloud(self, points, stamp, frame):
++    def _intensity(self, msg):
++        """Preserve point intensity for the installed scan converter."""
++        count = msg.width * msg.height
++        field = next((f for f in msg.fields if f.name == 'intensity'), None)
++        if field is None:
++            return np.zeros(count, dtype=np.float64)
++        if field.datatype == FLOAT32:
++            scalar_format = 'f4'
++        elif field.datatype == FLOAT64:
++            scalar_format = 'f8'
++        else:
++            raise ValueError('intensity has unsupported datatype %d'
++                             % field.datatype)
++        byte_order = '>' if msg.is_bigendian else '<'
++        dtype = np.dtype({
++            'names': ['intensity'],
++            'formats': [byte_order + scalar_format],
++            'offsets': [field.offset],
++            'itemsize': msg.point_step,
++        })
++        values = np.frombuffer(msg.data, dtype=dtype, count=count)['intensity']
++        return np.nan_to_num(values.astype(np.float64), copy=False)
++
++    def _make_xyz_cloud(self, points, stamp, frame, intensity=None):
+         out = PointCloud2()
+         out.header.stamp = stamp
+         out.header.frame_id = frame
+@@ -162,10 +185,26 @@
+             PointField(name='z', offset=8, datatype=FLOAT32, count=1),
+         ]
+         out.is_bigendian = False
+-        out.point_step = 12
++        if intensity is None:
++            out.point_step = 12
++            out.row_step = out.point_step * out.width
++            out.is_dense = True
++            out.data = points.astype('<f4').tobytes()
++            return out
++
++        values = np.asarray(intensity, dtype=np.float32).reshape(-1)
++        if values.size != out.width:
++            raise ValueError('intensity length does not match point count')
++        values = np.nan_to_num(values, copy=False)
++        out.fields.append(
++            PointField(name='intensity', offset=12, datatype=FLOAT32, count=1))
++        out.point_step = 16
+         out.row_step = out.point_step * out.width
+         out.is_dense = True
+-        out.data = points.astype('<f4').tobytes()
++        packed = np.empty((out.width, 4), dtype='<f4')
++        packed[:, :3] = points.astype('<f4')
++        packed[:, 3] = values
++        out.data = packed.tobytes()
+         return out
+ 
+     def on_cloud(self, msg):
+@@ -179,6 +218,7 @@
+             return
+ 
+         scan_points_body = points
++        scan_intensity = self._intensity(msg)
+         radius2 = points[:, 0] ** 2 + points[:, 1] ** 2
+         keep = (np.isfinite(points).all(axis=1)
+                 & (radius2 >= self.min_radius ** 2)
+@@ -229,12 +269,25 @@
+             base_body = self.tf_buffer.lookup_transform(
+                 self.base_frame, self.body_frame, scan_stamp,
+                 timeout=self.tf_timeout)
+-        except TransformException as exc:
+-            self.get_logger().warn(
+-                'drop scan cloud: TF %s <- %s unavailable at stamp: %s'
+-                % (self.base_frame, self.body_frame, exc),
+-                throttle_duration_sec=2.0)
+-            return
++        except TransformException as stamp_exc:
++            # The body frame is rigidly mounted to the chassis; use the latest
++            # available mount transform if LIO's cloud stamp leads its odometry
++            # TF. The scan keeps its original stamp and is already projected to
++            # base_link before it reaches pointcloud_to_laserscan.
++            try:
++                base_body = self.tf_buffer.lookup_transform(
++                    self.base_frame, self.body_frame, Time(),
++                    timeout=self.tf_timeout)
++                self.get_logger().warn(
++                    'scan TF at cloud stamp unavailable; using latest %s <- %s: %s'
++                    % (self.base_frame, self.body_frame, stamp_exc),
++                    throttle_duration_sec=2.0)
++            except TransformException as latest_exc:
++                self.get_logger().warn(
++                    'drop scan cloud: TF %s <- %s unavailable at stamp and latest: %s'
++                    % (self.base_frame, self.body_frame, latest_exc),
++                    throttle_duration_sec=2.0)
++                return
+         t_base_body = np.array([
+             base_body.transform.translation.x,
+             base_body.transform.translation.y,
+@@ -252,7 +305,8 @@
+             self.footprint_margin)
+         external_points = scan_points_base[external]
+         self.scan_publisher.publish(
+-            self._make_xyz_cloud(external_points, msg.header.stamp, self.base_frame))
++            self._make_xyz_cloud(external_points, msg.header.stamp,
++                                 self.base_frame, scan_intensity[external]))
+ 
+ 
+ def main():
+--- a/perception/real_localization_3d.launch.py
++++ b/perception/real_localization_3d.launch.py
+@@ -217,7 +217,8 @@
+             ('scan', '/scan'),
+         ],
+         parameters=[{
+-            'target_frame': 'base_link',
++            # The filtered scan cloud is already expressed in base_link.
++            'target_frame': '',
+             'min_height': ParameterValue(scan_min_height, value_type=float),
+             'max_height': ParameterValue(scan_max_height, value_type=float),
+             'angle_min': -3.1415926,
+@@ -263,7 +264,7 @@
+             'registered_leaf_size': 0.25,
+             'max_dist_sq': 1.0,
+             'registration_period_ms': 250,
+-            'max_iterations': 30,
++            'max_iterations': 60,
+             'quality_min_inliers': 80,
+             'quality_min_inlier_ratio': 0.25,
+             'quality_max_mean_error': 2.0,

@@ -1,0 +1,78 @@
+{
+  "session": "/home/myself/nav2027_real/maps3d/corridor_20261211_040302",
+  "mode": "raycast",
+  "sensor_z": 0.53,
+  "source_points": 155918,
+  "clean_points": 105369,
+  "old_clean_points": null,
+  "dynamic_removed": 35541,
+  "self_filter_radius_m": 0.35,
+  "removed_self_points": 10793,
+  "clean_bbox_min": [
+    -6.257296562194824,
+    -17.012163162231445,
+    -0.14999684810638425
+  ],
+  "clean_bbox_max": [
+    7.707181453704834,
+    2.690906524658203,
+    2.0956429529190066
+  ],
+  "trajectory_messages": 6450,
+  "ground_p05_z_m": -0.10411530852317807,
+  "ground_band_median_z_m": -0.06633415937423703,
+  "revisit_ground_z_spread_median_m": 0.030616939067840576,
+  "odometry_bridge_consistency": {
+    "pairs": 6450,
+    "median_xy_m": 0.0,
+    "p95_xy_m": 0.0,
+    "max_xy_m": 0.0,
+    "median_yaw_deg": 0.0
+  },
+  "raycast": {
+    "scans_used": 1613,
+    "elapsed_s": 0.5614278316497803,
+    "scan_stride": 4,
+    "free_logodds": -0.4,
+    "hit_logodds": 1.2,
+    "logodds_min": -4.0,
+    "logodds_max": 6.0,
+    "occ_thresh": 0.8,
+    "free_thresh": -0.4,
+    "high_free_thresh": -1.2
+  },
+  "resolution": 0.05,
+  "grid_width": 305,
+  "grid_height": 426,
+  "grid_origin": [
+    -6.95,
+    -17.55
+  ],
+  "grid_counts": {
+    "occupied": 3053,
+    "free": 40422,
+    "unknown": 86455,
+    "isolated_occupied": 0
+  },
+  "hall_box": [
+    -14.0,
+    -8.0,
+    2.0,
+    8.0
+  ],
+  "hall": {
+    "cells": 42065,
+    "occupied": 1525,
+    "free": 22507,
+    "unknown": 18033,
+    "occ_ratio": 0.03625341733032212,
+    "free_ratio": 0.5350528943302033,
+    "largest_free_frac": 0.9761407562091794
+  },
+  "before": {},
+  "outputs": [
+    "map_3d_clean.pcd",
+    "map_2d_from_3d.pgm",
+    "map_2d_from_3d.yaml"
+  ]
+}

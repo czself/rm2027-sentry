@@ -1,0 +1,14 @@
+{
+  "started": "2026-12-11T04:03:02.645614+08:00",
+  "sensor_roll": 3.141592653589793,
+  "sensor_yaw": -1.5019,
+  "sensor_z": 0.53,
+  "pcd_frame": "camera_init",
+  "lio_imu_origin": true,
+  "map_voxel_m_initial": 0.05,
+  "map_voxel_m_target": 0.05,
+  "self_filter_radius_m": 0.4,
+  "map_kind": "LIO accumulated map, no 3D loop closure",
+  "session": "/home/myself/nav2027_real/maps3d/corridor_20261211_040302",
+  "nav2_started": false
+}
