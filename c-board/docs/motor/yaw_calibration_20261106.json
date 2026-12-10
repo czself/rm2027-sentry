@@ -1,0 +1,22 @@
+{
+  "date": "2026-11-06",
+  "source_repository": "https://github.com/totrytakeoff/RM2027",
+  "source_commit": "978924f",
+  "baseline_flash_comparison": {"bytes": 111172, "different_bytes": 0},
+  "method": "CMSIS-DAP SWD read only, CPU running, no reset or flash",
+  "yaw_pointer_symbol_address": "0x20003b94",
+  "yaw_instance_address": "0x200047a8",
+  "ecd_offset_bytes": 2,
+  "right_pose": {"user_reported_degrees": 45, "ecd_min": 7758, "ecd_max": 7759, "samples": 25},
+  "forward_pose": {"ecd_min": 6820, "ecd_max": 6821, "samples": 30, "feedback_timestamp_changed": true},
+  "previous_align_ecd": 7821,
+  "selected_align_ecd": 6820,
+  "observed_raw_encoder_direction": "increases toward user-reported right pose",
+  "observed_pose_difference_degrees_approx": 41.2,
+  "status": "ZERO_FLASHED_PENDING_PHYSICAL_DIRECTION_VALIDATION",
+  "flash_verification": "OpenOCD Verified OK, reset completed",
+  "candidate_changed_flash_bytes": 3,
+  "artifacts_directory": "build_check/yaw_calibration_20261106",
+  "post_flash": {"ecd": 7752, "offset_degrees_approx": 40.96, "feedback_timestamp_changed": true, "output_enabled": false, "emergency_stop": true, "gimbal_enabled": false},
+  "pending": ["Confirm physical alignment and low-speed chassis travel matches gimbal direction", "Check angle sign if offset-dependent direction errors remain"]
+}

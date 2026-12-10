@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="直连/无线 DAP、OpenOCD 烧录与读回、故障排查、变砖恢复。">
+  <title>调试、烧录与恢复 · STM32F407 Bootloader 复习</title>
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="assets/css/base.css">
+  <link rel="stylesheet" href="assets/css/components.css">
+  <link rel="stylesheet" href="assets/css/animations.css">
+</head>
+<body>
+  <div class="read-progress" aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="主导航">
+    <div class="nav-inner">
+      <a class="nav-brand" href="index.html"><span class="nav-mark">B</span>STM32F407 Bootloader</a>
+      <button class="nav-toggle" type="button" aria-label="展开导航" aria-expanded="false">☰</button>
+      <div class="nav-menu">
+        <a class="nav-link" href="index.html">首页</a>
+        <span class="nav-group-label">章节</span>
+        <a class="nav-link" href="ch01.html">01 启动流程</a><a class="nav-link" href="ch02.html">02 Flash 扇区</a><a class="nav-link" href="ch03.html">03 Bootloader 跳转</a><a class="nav-link" href="ch04.html">04 App 重定位</a><a class="nav-link" href="ch05.html">05 UART IAP</a><a class="nav-link" href="ch06.html">06 可靠性与回滚</a><a class="nav-link active" href="ch07.html">07 调试与恢复</a>
+        <span class="nav-group-label">复习题</span>
+        <a class="nav-link" href="review01.html">复习题（一）</a><a class="nav-link" href="accuracy-check.html">准确性检查</a><a class="nav-link" href="sitemap.html">站点地图</a>
+      </div>
+    </div>
+  </nav>
+  <header class="page-head">
+    <p class="eyebrow">第 7 章 · 实践</p>
+    <h1>调试、烧录与恢复</h1>
+    <p class="subtitle">两套 DAP、OpenOCD 命令、故障表，以及永远不会变砖的后路。</p>
+    <div class="page-tags"><span class="stars" aria-label="3 星重点">★★★</span><span class="tag tag-blue">实践</span><span class="tag tag-accent">保底</span></div>
+  </header>
+  <div class="container">
+    <div class="layout">
+      <aside class="toc">
+        <p class="toc-title">本页目录</p>
+        <a class="toc-link toc-l2" href="#s71">7.1 两套 DAP</a><a class="toc-link toc-l2" href="#s72">7.2 OpenOCD 常用命令</a><a class="toc-link toc-l2" href="#s73">7.3 故障排查表</a><a class="toc-link toc-l2" href="#s74">7.4 变砖恢复</a><a class="toc-link toc-l2" href="#s75">7.5 实验验收</a><a class="toc-link toc-l2" href="#s76">7.6 典型考题 QA</a>
+      </aside>
+      <main>
+<div class="quote"><p class="quote-label">提示</p><p>本章星级：★★★　题型：实践、保底 一句话：<strong>只要 SWD 还能连上，就没有真正的“砖”。</strong></p></div>
+<h2 id="s71" class="section-title"><span class="num">7.1</span>两套 DAP</h2>
+<div class="tbl-wrap"><table><thead><tr><th>调试器</th><th>序列号</th><th>USB</th><th>用法</th></tr></thead><tbody><tr><td>直连 DAP</td><td><code>507874001134</code></td><td><code>faed:4870</code>，位置 <code>1-4</code></td><td><code>-c "cmsis_dap_backend hid" -c "adapter usb location 1-4"</code></td></tr><tr><td>无线 master</td><td><code>b9f44c58</code></td><td><code>faed:4874</code>，位置 <code>1-13</code></td><td><code>-c "adapter serial b9f44c58"</code></td></tr></tbody></table></div>
+<p>直连 DAP 的坑：</p>
+<ul><li>默认 USB bulk/v2 后端会报 <code>CMSIS-DAP command CMD_INFO failed</code>；</li><li>HID 后端 + <code>adapter serial</code> 会触发 OpenOCD 0.12 的 <code>buffer overflow detected</code>；</li><li>只能按 USB 位置选：<code>adapter usb location 1-4</code>。</li></ul>
+<div class="quote"><p class="quote-label">注意</p><p>位置 <code>1-4</code> 是物理端口。换 USB 口后要用 <code>udevadm info</code> 重新确认。</p></div>
+<h2 id="s72" class="section-title"><span class="num">7.2</span>OpenOCD 常用命令</h2>
+<div class="code-block"><span class="code-lang">bash</span><pre><code>CFG=platform/boards/rm_f407/openocd/openocd_dap.cfg
+
+# 读 Flash / 寄存器
+openocd -f $CFG -c "cmsis_dap_backend hid" -c "adapter usb location 1-4" \
+  -c "init" -c "halt" \
+  -c "reg pc" \
+  -c "mdw 0x08000000 8" \
+  -c "shutdown"
+
+# 烧 Bootloader → 0x08000000
+openocd -f $CFG -c "cmsis_dap_backend hid" -c "adapter usb location 1-4" \
+  -c "program build-boot/output/bootloader.elf verify reset exit"
+
+# 烧 App → 0x08010000（ELF 自带地址）
+openocd -f $CFG -c "cmsis_dap_backend hid" -c "adapter usb location 1-4" \
+  -c "program build-app-08010000/output/app.elf verify reset exit"
+
+# 整片擦除
+openocd -f $CFG -c "cmsis_dap_backend hid" -c "adapter usb location 1-4" \
+  -c "init; reset halt" \
+  -c "flash erase_sector 0 0 11" \
+  -c "reset; shutdown"</code></pre><button class="code-copy" type="button">复制</button></div>
+<p>无线 DAP 把 <code>-c "cmsis_dap_backend hid" -c "adapter usb location 1-4"</code> 换成 <code>-c "adapter serial b9f44c58"</code> 即可。</p>
+<div class="quote"><p class="quote-label">注意</p><p><code>scripts/upload.sh</code> 默认使用自动后端，当前不能直接驱动直连 DAP。走直连 DAP 时用上面的命令，或给脚本补 HID 配置。</p></div>
+<h2 id="s73" class="section-title"><span class="num">7.3</span>故障排查表</h2>
+<div class="tbl-wrap"><table><thead><tr><th>现象</th><th>检查顺序</th></tr></thead><tbody><tr><td>Bootloader 无串口输出</td><td>时钟、USART6 PG14/PG9、波特率、TX/RX 是否交叉</td></tr><tr><td>跳转后无输出</td><td><code>app_is_valid()</code> → <code>0x08010000</code> 前两个字 → VTOR → 烧录地址</td></tr><tr><td>跳转后 HardFault</td><td>VTOR、栈顶、Bootloader 是否清了中断</td></tr><tr><td>一收数据就重启</td><td>IWDG、栈溢出、Flash 擦写期间进中断</td></tr><tr><td>校验失败</td><td>包长 4 字节对齐、CRC 参数、地址越界</td></tr><tr><td>复位后又进 Bootloader</td><td>元数据 state / CRC / boot_count</td></tr><tr><td>OpenOCD 找不到直连 DAP</td><td>HID 后端 + USB 位置；不要用 serial</td></tr><tr><td><code>pyocd flash</code> 显示成功但没写进去</td><td>已知问题，改用 OpenOCD</td></tr></tbody></table></div>
+<h2 id="s74" class="section-title"><span class="num">7.4</span>变砖恢复</h2>
+<p>三条后路：</p>
+<ol><li><strong>SWD</strong>：直连/无线 DAP + OpenOCD，随时整片擦除重烧；</li><li><strong>BOOT0 系统 Bootloader</strong>：BOOT0=1 上电，STM32 内置 bootloader 可通过 USART1/USART3/USB DFU 下载；</li><li><strong>整片擦除</strong>：<code>flash erase_sector 0 0 11</code> 擦掉全部 12 个扇区。</li></ol>
+<p>只要 SWD 还能连上，就不会真正变砖。做 Bootloader 实验前，先确认你随时能连上 SWD。</p>
+<h2 id="s75" class="section-title"><span class="num">7.5</span>实验验收</h2>
+<div class="tbl-wrap"><table><thead><tr><th>检查项</th><th>通过标准</th></tr></thead><tbody><tr><td>读向量表</td><td>能从板上读出 <code>0x08000000</code> 前 4 个字</td></tr><tr><td>跳转</td><td>Bootloader 串口打印后，测试 App 正常启动</td></tr><tr><td>重定位</td><td>App 的 <code>.isr_vector</code> VMA = <code>0x08010000</code></td></tr><tr><td>中断</td><td>开 SysTick、串口、CAN 不 HardFault</td></tr><tr><td>升级</td><td>ERASE/WRITE/VERIFY/JUMP 全流程成功</td></tr><tr><td>断电</td><td>升级中途断电后能重新进入 Bootloader</td></tr><tr><td>恢复</td><td>能整片擦除并重新烧录</td></tr></tbody></table></div>
+<h2 id="s76" class="section-title"><span class="num">7.6</span>典型考题 QA</h2>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>为什么直连 DAP 要指定 HID 后端和 USB 位置？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>该探针的 USB bulk/v2 初始化会失败（CMD_INFO failed），而 HID 后端配合 serial 又会触发 OpenOCD 0.12 的缓冲区溢出。按 USB 位置选择可以绕开这两个问题。</p></div>
+</div>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>烧 App 时用 bin 还是 elf？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>优先用 ELF，地址由 ELF 自带；用 bin 时必须显式给 <code>0x08010000</code>，否则会默认写到 <code>0x08000000</code>，覆盖 Bootloader。</p></div>
+</div>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>升级中途断电，板子还能救吗？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>能。单槽方案下 App 可能不完整，Bootloader 会检测到并停在升级模式；即使 Bootloader 也损坏，还可以用 SWD 或 BOOT0 系统 bootloader 恢复。</p></div>
+</div>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>为什么整片擦除命令是 `erase_sector 0 0 11`？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>OpenOCD 的语法是 <code>erase_sector &lt;bank&gt; &lt;first&gt; &lt;last&gt;</code>。F407 单 Bank，扇区 0–11 覆盖全部 1 MB，所以是 <code>0 0 11</code>。</p></div>
+</div>
+      </main>
+    </div>
+  </div>
+<nav class="pager" aria-label="翻页"><a class="pager-link pager-prev" href="ch06.html"><span class="pager-label">上一页</span><span>可靠性与回滚</span></a><a class="pager-link pager-next" href="review01.html"><span class="pager-label">下一页</span><span>Bootloader 复习题（一）</span></a></nav>
+  <footer class="footer">
+    <p>STM32F407 Bootloader 复习资料 · 基于 RM2027 C 板仓库整理 · 2026-11-13</p>
+    <p><a href="sitemap.html">站点地图</a> · <a href="index.html">返回首页</a></p>
+  </footer>
+  <a href="#" class="back-top" aria-label="返回顶部">↑</a>
+  <script src="assets/js/main.js"></script>
+</body>
+</html>

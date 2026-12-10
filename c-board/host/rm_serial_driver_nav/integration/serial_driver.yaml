@@ -1,0 +1,22 @@
+/rm_serial_driver:
+  ros__parameters:
+    # 下位机 USART1 经 USB-TTL 接入。裸设备名在插拔/多设备时可能漂移，
+    # 建议用 udev 规则改出稳定别名后再替换，例如：
+    #   SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{serial}=="XXXX", SYMLINK+="rm_vision"
+    # 然后 device_name 填 /dev/rm_vision。
+    device_name: /dev/ttyUSB0
+
+    # 必须与下位机 VISION_BAUDRATE 一致（robot_config.h）
+    baud_rate: 921600
+    flow_control: none
+    parity: none
+    stop_bits: "1"
+
+    # 0xA6 导航速度帧（与视觉目标帧共用同一串口，50 Hz）
+    nav_cmd_topic: /cmd_vel
+    nav_rate_hz: 50.0
+    # 超过该时间没有 /cmd_vel 时速度归零，但仍保持 ENABLE 状态
+    nav_cmd_timeout: 0.25
+    # 首轮台架保持 false（只发 ENABLE=0 心跳）；确认 C 板 0xA6 固件与
+    # 仲裁逻辑、且急停/接管测试通过后再改为 true。
+    nav_enable: false

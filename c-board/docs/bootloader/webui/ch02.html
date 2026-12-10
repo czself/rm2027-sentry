@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="STM32F407 Flash 扇区表、擦除/写入粒度、Bootloader 分区设计。">
+  <title>Flash 存储与扇区 · STM32F407 Bootloader 复习</title>
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="assets/css/base.css">
+  <link rel="stylesheet" href="assets/css/components.css">
+  <link rel="stylesheet" href="assets/css/animations.css">
+</head>
+<body>
+  <div class="read-progress" aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="主导航">
+    <div class="nav-inner">
+      <a class="nav-brand" href="index.html"><span class="nav-mark">B</span>STM32F407 Bootloader</a>
+      <button class="nav-toggle" type="button" aria-label="展开导航" aria-expanded="false">☰</button>
+      <div class="nav-menu">
+        <a class="nav-link" href="index.html">首页</a>
+        <span class="nav-group-label">章节</span>
+        <a class="nav-link" href="ch01.html">01 启动流程</a><a class="nav-link active" href="ch02.html">02 Flash 扇区</a><a class="nav-link" href="ch03.html">03 Bootloader 跳转</a><a class="nav-link" href="ch04.html">04 App 重定位</a><a class="nav-link" href="ch05.html">05 UART IAP</a><a class="nav-link" href="ch06.html">06 可靠性与回滚</a><a class="nav-link" href="ch07.html">07 调试与恢复</a>
+        <span class="nav-group-label">复习题</span>
+        <a class="nav-link" href="review01.html">复习题（一）</a><a class="nav-link" href="accuracy-check.html">准确性检查</a><a class="nav-link" href="sitemap.html">站点地图</a>
+      </div>
+    </div>
+  </nav>
+  <header class="page-head">
+    <p class="eyebrow">第 2 章 · 存储</p>
+    <h1>Flash 存储与扇区</h1>
+    <p class="subtitle">1 MB 单 Bank 的擦除粒度，决定了 Bootloader 怎么分区。</p>
+    <div class="page-tags"><span class="stars" aria-label="5 星重点">★★★★★</span><span class="tag tag-blue">必考</span><span class="tag tag-accent">计算</span></div>
+  </header>
+  <div class="container">
+    <div class="layout">
+      <aside class="toc">
+        <p class="toc-title">本页目录</p>
+        <a class="toc-link toc-l2" href="#s21">2.1 F407 Flash 组织</a><a class="toc-link toc-l2" href="#s22">2.2 扇区表</a><a class="toc-link toc-l2" href="#s23">2.3 擦除与写入粒度</a><a class="toc-link toc-l2" href="#s24">2.4 Bootloader 分区设计</a><a class="toc-link toc-l2" href="#s25">2.5 扇区计算模板</a><a class="toc-link toc-l3" href="#s251">2.5.1 地址 → 扇区</a><a class="toc-link toc-l3" href="#s252">2.5.2 区间大小</a><a class="toc-link toc-l3" href="#s253">2.5.3 按实际长度算擦除扇区</a><a class="toc-link toc-l2" href="#s26">2.6 典型考题 QA</a>
+      </aside>
+      <main>
+<div class="quote"><p class="quote-label">提示</p><p>本章星级：★★★★★　题型：选择、填空、计算 一句话：<strong>F407 的擦除单位是扇区，不是字节；分区必须先对齐扇区。</strong></p></div>
+<h2 id="s21" class="section-title"><span class="num">2.1</span>F407 Flash 组织</h2>
+<p>STM32F407IGT6 的片上 Flash：</p>
+<div class="tbl-wrap"><table><thead><tr><th>项目</th><th>参数</th></tr></thead><tbody><tr><td>容量</td><td>1 MB = 1024 KB</td></tr><tr><td>Bank 数</td><td>1（单 Bank）</td></tr><tr><td>起始地址</td><td><code>0x08000000</code></td></tr><tr><td>结束地址</td><td><code>0x080FFFFF</code></td></tr><tr><td>擦除单位</td><td>扇区（Sector）</td></tr><tr><td>写入单位</td><td>32 位字（也可按电压范围选半字/字节）</td></tr></tbody></table></div>
+<p>单 Bank 的直接后果：</p>
+<ul><li>擦除或编程时，Flash 控制器忙，CPU 从 Flash 取指会停顿；</li><li>不建议在 Flash 操作期间处理中断（中断向量和代码通常都在 Flash 里）；</li><li>Bootloader 和 App 必须位于<strong>不同扇区</strong>，否则擦 App 会把 Bootloader 自己擦掉。</li></ul>
+<h2 id="s22" class="section-title"><span class="num">2.2</span>扇区表</h2>
+<div class="tbl-wrap"><table><thead><tr><th>扇区</th><th>地址范围</th><th>大小</th></tr></thead><tbody><tr><td>0</td><td><code>0x08000000 – 0x08003FFF</code></td><td>16 KB</td></tr><tr><td>1</td><td><code>0x08004000 – 0x08007FFF</code></td><td>16 KB</td></tr><tr><td>2</td><td><code>0x08008000 – 0x0800BFFF</code></td><td>16 KB</td></tr><tr><td>3</td><td><code>0x0800C000 – 0x0800FFFF</code></td><td>16 KB</td></tr><tr><td>4</td><td><code>0x08010000 – 0x0801FFFF</code></td><td>64 KB</td></tr><tr><td>5</td><td><code>0x08020000 – 0x0803FFFF</code></td><td>128 KB</td></tr><tr><td>6</td><td><code>0x08040000 – 0x0805FFFF</code></td><td>128 KB</td></tr><tr><td>7</td><td><code>0x08060000 – 0x0807FFFF</code></td><td>128 KB</td></tr><tr><td>8</td><td><code>0x08080000 – 0x0809FFFF</code></td><td>128 KB</td></tr><tr><td>9</td><td><code>0x080A0000 – 0x080BFFFF</code></td><td>128 KB</td></tr><tr><td>10</td><td><code>0x080C0000 – 0x080DFFFF</code></td><td>128 KB</td></tr><tr><td>11</td><td><code>0x080E0000 – 0x080FFFFF</code></td><td>128 KB</td></tr></tbody></table></div>
+<p>记忆方法：</p>
+<ul><li>前 4 个扇区都是 16 KB；</li><li>扇区 4 单独是 64 KB；</li><li>扇区 5–11 每个 128 KB。</li></ul>
+<div class="quote"><p class="quote-label">注意</p><p><code>0x0800C000</code> 是<strong>扇区 3 的起点</strong>，不是扇区 4；<code>0x08010000</code> 才是扇区 4 的起点。这是最常见的地址判断错误。</p></div>
+<h2 id="s23" class="section-title"><span class="num">2.3</span>擦除与写入粒度</h2>
+<div class="tbl-wrap"><table><thead><tr><th>操作</th><th>粒度</th><th>说明</th></tr></thead><tbody><tr><td>擦除</td><td>整扇区</td><td>只能整个扇区擦，不能擦某个字节</td></tr><tr><td>写入</td><td>32 位字</td><td>地址必须 4 字节对齐</td></tr><tr><td>读</td><td>字节/半字/字</td><td>可以按任意宽度读</td></tr><tr><td>覆盖写</td><td>不允许</td><td>写过的位不能再从 0 变 1，必须先擦除</td></tr></tbody></table></div>
+<p>因此升级数据必须：</p>
+<ol><li>按 4 字节对齐；</li><li>包长按 4 字节补齐（不足补 <code>0xFF</code>）；</li><li>写之前先擦除目标扇区；</li><li>擦除期间关中断，避免 Flash 忙时取中断向量。</li></ol>
+<h2 id="s24" class="section-title"><span class="num">2.4</span>Bootloader 分区设计</h2>
+<p>学习用的推荐布局：</p>
+<div class="code-block"><span class="code-lang">text</span><pre><code>0x08000000  ┌────────────────────────────┐
+            │ Bootloader                 │  扇区 0–2：48 KB
+0x0800C000  ├────────────────────────────┤
+            │ 元数据 metadata            │  扇区 3：16 KB
+0x08010000  ├────────────────────────────┤
+            │ App                        │  扇区 4–11：960 KB
+            │                            │
+0x080FFFFF  └────────────────────────────┘</code></pre><button class="code-copy" type="button">复制</button></div>
+<p>校验：</p>
+<ul><li>Bootloader：3 × 16 KB = 48 KB；</li><li>元数据：16 KB；</li><li>App：64 KB + 7 × 128 KB = 960 KB；</li><li>合计：48 + 16 + 960 = <strong>1024 KB</strong>，正好 1 MB。</li></ul>
+<p>如果 Bootloader 需要更大空间，可以改用扇区 0–3（64 KB），App 仍然从 <code>0x08010000</code> 开始，但元数据就要另找位置（例如 RTC 备份寄存器或 App 区之后）。</p>
+<h2 id="s25" class="section-title"><span class="num">2.5</span>扇区计算模板</h2>
+<h3 id="s251"><span class="num">2.5.1</span>地址 → 扇区</h3>
+<p>先找“不大于该地址的最大扇区起点”：</p>
+<ul><li><code>0x0800BFFF</code> → 扇区 2（<code>0x08008000–0x0800BFFF</code>）；</li><li><code>0x0800C000</code> → 扇区 3；</li><li><code>0x0801FFFF</code> → 扇区 4。</li></ul>
+<h3 id="s252"><span class="num">2.5.2</span>区间大小</h3>
+<div class="code-block"><span class="code-lang">text</span><pre><code>大小 = 结束地址 − 起始地址 + 1</code></pre><button class="code-copy" type="button">复制</button></div>
+<p>但考试里通常直接给出“某段地址范围”，按扇区表累加更快，也更不容易错。</p>
+<h3 id="s253"><span class="num">2.5.3</span>按实际长度算擦除扇区</h3>
+<p>例：App 实际 300 KB，从扇区 4 开始，只擦实际覆盖的扇区：</p>
+<div class="tbl-wrap"><table><thead><tr><th>步骤</th><th>累计长度</th><th>是否还需下一扇区</th></tr></thead><tbody><tr><td>扇区 4（64 KB）</td><td>64 KB</td><td>剩余 236 KB，需要</td></tr><tr><td>扇区 5（128 KB）</td><td>192 KB</td><td>剩余 108 KB，需要</td></tr><tr><td>扇区 6（128 KB）</td><td>320 KB ≥ 300 KB</td><td>结束</td></tr></tbody></table></div>
+<p>结论：<strong>擦扇区 4、5、6，共 3 个扇区</strong>，而不是 8 个。</p>
+<div class="quote"><p class="quote-label">注意</p><p>如果无法确定 App 实际长度，安全做法是擦除整个 App 区（扇区 4–11），避免旧数据残留。</p></div>
+<h2 id="s26" class="section-title"><span class="num">2.6</span>典型考题 QA</h2>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>为什么 F407 不能像 EEPROM 那样按字节擦除？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>F407 的 Flash 擦除粒度由硬件固定为扇区，最小 16 KB。写入也只能在已擦除的区域内按 32 位字编程；位只能从 1 变 0，不能从 0 变 1。</p></div>
+</div>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>0x0800C000 属于哪个扇区？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>扇区 3。扇区 3 的范围是 <code>0x0800C000–0x0800FFFF</code>；扇区 4 从 <code>0x08010000</code> 开始。</p></div>
+</div>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>为什么 Bootloader 和 App 必须放在不同扇区？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>擦除 App 时是以扇区为单位的。如果 Bootloader 和 App 在同一个扇区，擦 App 会把正在运行的 Bootloader 代码一起擦掉，系统立即失控。</p></div>
+</div>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>擦除 960 KB 大约要多久？为什么要在意？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>典型需要 1–2 秒，具体取决于芯片和电压。期间 Flash 忙、CPU 取指停顿。如果 Bootloader 或 App 的 IWDG 超时是 1 秒，就可能在擦除中途被复位，因此升级期间要关 IWDG 或分段喂狗。</p></div>
+</div>
+      </main>
+    </div>
+  </div>
+<nav class="pager" aria-label="翻页"><a class="pager-link pager-prev" href="ch01.html"><span class="pager-label">上一页</span><span>启动流程与向量表</span></a><a class="pager-link pager-next" href="ch03.html"><span class="pager-label">下一页</span><span>Bootloader 跳转</span></a></nav>
+  <footer class="footer">
+    <p>STM32F407 Bootloader 复习资料 · 基于 RM2027 C 板仓库整理 · 2026-11-13</p>
+    <p><a href="sitemap.html">站点地图</a> · <a href="index.html">返回首页</a></p>
+  </footer>
+  <a href="#" class="back-top" aria-label="返回顶部">↑</a>
+  <script src="assets/js/main.js"></script>
+</body>
+</html>

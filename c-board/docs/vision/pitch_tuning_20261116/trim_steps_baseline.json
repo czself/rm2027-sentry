@@ -1,0 +1,92 @@
+{
+  "restored": true,
+  "events": [
+    {
+      "phase": "plus_one",
+      "command": "PT 1",
+      "host_time": 25736.355155433
+    },
+    {
+      "phase": "zero_after_plus",
+      "command": "PT 0",
+      "host_time": 25739.768615484
+    },
+    {
+      "phase": "minus_one",
+      "command": "PT -1",
+      "host_time": 25743.261053669
+    },
+    {
+      "phase": "zero_after_minus",
+      "command": "PT 0",
+      "host_time": 25746.673851959
+    },
+    {
+      "phase": "restored",
+      "command": "PT 0",
+      "host_time": 25750.086055354
+    }
+  ],
+  "phases": {
+    "initial": {
+      "frames": 81,
+      "target_mean_deg": 3.882815572950575,
+      "angle_mean_deg": 4.288872489222774,
+      "angle_min_deg": 3.87959623336792,
+      "angle_max_deg": 4.298923015594482,
+      "error_mean_deg": -0.40613541779694734,
+      "speed_i_mean": -5000.0,
+      "speed_saturation_samples": 0
+    },
+    "plus_one": {
+      "frames": 170,
+      "target_mean_deg": 4.901727951489962,
+      "angle_mean_deg": 4.317522580807026,
+      "angle_min_deg": 4.2875752449035645,
+      "angle_max_deg": 4.32708740234375,
+      "error_mean_deg": 0.5838679533738357,
+      "speed_i_mean": -2556.8314678485576,
+      "speed_saturation_samples": 0
+    },
+    "zero_after_plus": {
+      "frames": 171,
+      "target_mean_deg": 3.8945780534010668,
+      "angle_mean_deg": 4.307464599609375,
+      "angle_min_deg": 4.299269676208496,
+      "angle_max_deg": 4.327837944030762,
+      "error_mean_deg": -0.41255226502051723,
+      "speed_i_mean": -3710.2471736027646,
+      "speed_saturation_samples": 0
+    },
+    "minus_one": {
+      "frames": 174,
+      "target_mean_deg": 2.9018657030882657,
+      "angle_mean_deg": 4.616245605327465,
+      "angle_min_deg": 2.201777219772339,
+      "angle_max_deg": 4.675044059753418,
+      "error_mean_deg": -1.715261114968194,
+      "speed_i_mean": -2419.0400028935187,
+      "speed_saturation_samples": 0
+    },
+    "zero_after_minus": {
+      "frames": 170,
+      "target_mean_deg": 3.9215820752657375,
+      "angle_mean_deg": 4.553322296876174,
+      "angle_min_deg": 4.547697067260742,
+      "angle_max_deg": 4.5962300300598145,
+      "error_mean_deg": -0.6314862324641302,
+      "speed_i_mean": -5000.0,
+      "speed_saturation_samples": 0
+    },
+    "restored": {
+      "frames": 70,
+      "target_mean_deg": 3.9228524611546445,
+      "angle_mean_deg": 4.557860686228826,
+      "angle_min_deg": 4.544628620147705,
+      "angle_max_deg": 4.560123443603516,
+      "error_mean_deg": -0.6349237423676711,
+      "speed_i_mean": -5000.0,
+      "speed_saturation_samples": 0
+    }
+  }
+}

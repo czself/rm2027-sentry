@@ -1,0 +1,39 @@
+# Build artifacts
+build/
+build*/
+cmake-build-*/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+
+# ROS 2 / colcon workspaces
+**/build/
+**/install/
+**/log/
+
+# Large sensor captures, bags, and raw calibration images
+**/bag/
+**/*.db3
+**/*.mcap
+**/chunks/
+calib_images*/
+local_sessions/
+aim_logs_*/
+MvSdkLog/
+
+# Backups & logs
+.backup_*/
+*.bak*
+*.pre_*
+*.raycast_orig
+*.log
+
+# Python & IDE
+__pycache__/
+*.pyc
+.vscode/
+.serena/
+.DS_Store

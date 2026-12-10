@@ -1,0 +1,12 @@
+{
+  "workflow_id": "rm2027-camera-pitch-20261120",
+  "project": "独立相机云台 Pitch 台架",
+  "context_dir": "docs/agent_context",
+  "current_task": "pitch-startup-recovery",
+  "current_stage": "coding",
+  "status": "running",
+  "iteration": 0,
+  "last_decision": null,
+  "next_agent": "claude",
+  "max_revisions_per_task": 3
+}

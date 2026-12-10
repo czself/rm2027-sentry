@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="App 合法性检查、jump_to_app 的完整步骤、IWDG 与常见错误。">
+  <title>Bootloader 跳转 · STM32F407 Bootloader 复习</title>
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="assets/css/base.css">
+  <link rel="stylesheet" href="assets/css/components.css">
+  <link rel="stylesheet" href="assets/css/animations.css">
+</head>
+<body>
+  <div class="read-progress" aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="主导航">
+    <div class="nav-inner">
+      <a class="nav-brand" href="index.html"><span class="nav-mark">B</span>STM32F407 Bootloader</a>
+      <button class="nav-toggle" type="button" aria-label="展开导航" aria-expanded="false">☰</button>
+      <div class="nav-menu">
+        <a class="nav-link" href="index.html">首页</a>
+        <span class="nav-group-label">章节</span>
+        <a class="nav-link" href="ch01.html">01 启动流程</a><a class="nav-link" href="ch02.html">02 Flash 扇区</a><a class="nav-link active" href="ch03.html">03 Bootloader 跳转</a><a class="nav-link" href="ch04.html">04 App 重定位</a><a class="nav-link" href="ch05.html">05 UART IAP</a><a class="nav-link" href="ch06.html">06 可靠性与回滚</a><a class="nav-link" href="ch07.html">07 调试与恢复</a>
+        <span class="nav-group-label">复习题</span>
+        <a class="nav-link" href="review01.html">复习题（一）</a><a class="nav-link" href="accuracy-check.html">准确性检查</a><a class="nav-link" href="sitemap.html">站点地图</a>
+      </div>
+    </div>
+  </nav>
+  <header class="page-head">
+    <p class="eyebrow">第 3 章 · 核心</p>
+    <h1>Bootloader 跳转</h1>
+    <p class="subtitle">合法性检查、关中断、清 NVIC、设 MSP、搬 VTOR，一步都不能少。</p>
+    <div class="page-tags"><span class="stars" aria-label="5 星重点">★★★★★</span><span class="tag tag-blue">必考</span><span class="tag tag-accent">代码</span></div>
+  </header>
+  <div class="container">
+    <div class="layout">
+      <aside class="toc">
+        <p class="toc-title">本页目录</p>
+        <a class="toc-link toc-l2" href="#s31">3.1 App 合法性检查</a><a class="toc-link toc-l2" href="#s32">3.2 跳转六步</a><a class="toc-link toc-l2" href="#s33">3.3 完整跳转代码</a><a class="toc-link toc-l2" href="#s34">3.4 外设与中断清理</a><a class="toc-link toc-l2" href="#s35">3.5 IWDG 的特殊规则</a><a class="toc-link toc-l2" href="#s36">3.6 常见错误</a><a class="toc-link toc-l2" href="#s37">3.7 典型考题 QA</a>
+      </aside>
+      <main>
+<div class="quote"><p class="quote-label">提示</p><p>本章星级：★★★★★　题型：简答、代码、计算 一句话：<strong>跳转不是一条 <code>goto</code>，而是一次“把 CPU 恢复到 App 期望的复位状态”的交接。</strong></p></div>
+<h2 id="s31" class="section-title"><span class="num">3.1</span>App 合法性检查</h2>
+<p>跳转前先确认 App 向量表“像那么回事”，否则跳到空白 Flash 会直接 HardFault。</p>
+<div class="code-block"><span class="code-lang">c</span><pre><code>#define APP_BASE   0x08010000UL
+#define APP_LIMIT  0x08100000UL
+#define SRAM_BASE  0x20000000UL
+#define SRAM_END   0x20020000UL   /* 128 KB */
+
+int app_is_valid(void)
+{
+    const uint32_t *vt = (const uint32_t *)APP_BASE;
+    uint32_t sp = vt[0];
+    uint32_t pc = vt[1];
+
+    if ((sp &amp; 0x3UL) != 0UL)               return 0; /* 4 字节对齐 */
+    if (sp &lt; SRAM_BASE || sp &gt; SRAM_END)   return 0; /* 栈在 SRAM 内 */
+    if (pc &lt; APP_BASE || pc &gt;= APP_LIMIT)  return 0; /* 入口在 App 区内 */
+    if ((pc &amp; 1UL) == 0UL)                 return 0; /* Thumb 位 */
+    return 1;
+}</code></pre><button class="code-copy" type="button">复制</button></div>
+<p>三条规则：</p>
+<div class="tbl-wrap"><table><thead><tr><th>检查</th><th>目的</th><th>失败后果</th></tr></thead><tbody><tr><td>SP 在 SRAM 且 4 字节对齐</td><td>保证栈可用</td><td>一压栈就 HardFault</td></tr><tr><td>PC 在 App 区内</td><td>防止跳到 Bootloader 或空白区</td><td>跑飞或锁死</td></tr><tr><td>PC 最低位为 1</td><td>确保 Thumb 状态</td><td>UsageFault</td></tr></tbody></table></div>
+<div class="quote"><p class="quote-label">注意</p><p>SP 等于 <code>0x20020000</code> 是合法的（栈顶是“最后一个字节的下一个地址”），所以判断用 <code>&gt;</code> 而不是 <code>&gt;=</code>。</p></div>
+<h2 id="s32" class="section-title"><span class="num">3.2</span>跳转六步</h2>
+<div class="tbl-wrap"><table><thead><tr><th>步骤</th><th>操作</th><th>原因</th></tr></thead><tbody><tr><td>1</td><td><code>__disable_irq()</code></td><td>防止交接过程中进中断</td></tr><tr><td>2</td><td>关 SysTick、清 NVIC</td><td>清掉 Bootloader 留下的中断状态</td></tr><tr><td>3</td><td><code>HAL_DeInit()</code> / <code>HAL_RCC_DeInit()</code></td><td>尽量把外设和时钟还原</td></tr><tr><td>4</td><td><code>SCB-&gt;VTOR = APP_BASE</code> + <code>DSB/ISB</code></td><td>让中断去 App 的向量表</td></tr><tr><td>5</td><td><code>__set_MSP(sp)</code></td><td>用 App 的初始栈</td></tr><tr><td>6</td><td><code>__enable_irq()</code> 后调用 App 的 Reset_Handler</td><td>恢复复位后的中断状态并交权</td></tr></tbody></table></div>
+<p>顺序不能乱：</p>
+<ul><li>先关中断，再清 NVIC；</li><li>先搬 VTOR，再跳；</li><li>先设 MSP，再调用入口函数；</li><li>跳转前必须开中断，因为复位后 <code>PRIMASK=0</code>，App 默认期望中断可用。</li></ul>
+<h2 id="s33" class="section-title"><span class="num">3.3</span>完整跳转代码</h2>
+<div class="code-block"><span class="code-lang">c</span><pre><code>typedef void (*app_entry_t)(void);
+
+void jump_to_app(void)
+{
+    const uint32_t *vt = (const uint32_t *)APP_BASE;
+    uint32_t sp = vt[0];
+    uint32_t pc = vt[1];
+
+    __disable_irq();
+
+    SysTick-&gt;CTRL = 0;
+    SysTick-&gt;LOAD = 0;
+    SysTick-&gt;VAL  = 0;
+
+    for (uint32_t i = 0; i &lt; 8; i++) {
+        NVIC-&gt;ICER[i] = 0xFFFFFFFFUL;
+        NVIC-&gt;ICPR[i] = 0xFFFFFFFFUL;
+    }
+
+    HAL_DeInit();
+    HAL_RCC_DeInit();
+
+    SCB-&gt;VTOR = APP_BASE;
+    __DSB();
+    __ISB();
+
+    __set_MSP(sp);
+    __enable_irq();
+    ((app_entry_t)pc)();
+    __builtin_unreachable();
+}</code></pre><button class="code-copy" type="button">复制</button></div>
+<h2 id="s34" class="section-title"><span class="num">3.4</span>外设与中断清理</h2>
+<p>Bootloader 自己用过的外设要尽量还原：</p>
+<div class="tbl-wrap"><table><thead><tr><th>外设</th><th>清理方式</th></tr></thead><tbody><tr><td>UART</td><td><code>HAL_UART_DeInit()</code>，关闭时钟</td></tr><tr><td>GPIO</td><td><code>HAL_GPIO_DeInit()</code> 或交给 <code>HAL_RCC_DeInit()</code></td></tr><tr><td>SysTick</td><td><code>SysTick-&gt;CTRL = 0</code></td></tr><tr><td>NVIC</td><td><code>ICER</code> 关中断，<code>ICPR</code> 清挂起</td></tr><tr><td>时钟</td><td><code>HAL_RCC_DeInit()</code> 回到 HSI</td></tr></tbody></table></div>
+<p>不清理会怎样？</p>
+<ul><li>时钟还停在 PLL 168 MHz，App 的 <code>SystemClock_Config()</code> 可能重复配置失败；</li><li>串口还开着，App 初始化时可能收到脏数据；</li><li>中断还挂着，跳转后立刻触发 Bootloader 的中断处理函数。</li></ul>
+<h2 id="s35" class="section-title"><span class="num">3.5</span>IWDG 的特殊规则</h2>
+<p>本仓库的 IWDG 在 <code>platform/stm32f4/watchdog/rm_watchdog.c</code> 中直接操作寄存器启动，超时配置在 <code>applications/robot/config/robot_config.h:197</code>，默认 <strong>1000 ms</strong>。</p>
+<p>关键事实：</p>
+<ol><li>IWDG 一旦启动，软件<strong>不能关闭</strong>，只能靠复位停止；</li><li>系统复位会关闭 IWDG（除非 option byte 开了硬件看门狗）；</li><li>擦除 960 KB 可能超过 1 秒。</li></ol>
+<p>因此：</p>
+<div class="tbl-wrap"><table><thead><tr><th>场景</th><th>正确做法</th></tr></thead><tbody><tr><td>App → Bootloader</td><td>写升级标志后 <code>NVIC_SystemReset()</code>，不要直接跳</td></tr><tr><td>Bootloader 内升级</td><td>不要启动 IWDG</td></tr><tr><td>Bootloader 必须用 IWDG</td><td>每个扇区擦除之间、每包写入之间喂狗</td></tr><tr><td>Bootloader → App</td><td>若 IWDG 已启动，跳转前喂一次，App 启动后重新初始化</td></tr></tbody></table></div>
+<div class="quote"><p class="quote-label">坑</p><p>在 App 里直接调用 <code>jump_to_app()</code> 进入 Bootloader，IWDG 仍在倒计时，Bootloader 很可能在擦除中途被复位，表现为“升级到一半板子重启”。</p></div>
+<h2 id="s36" class="section-title"><span class="num">3.6</span>常见错误</h2>
+<div class="tbl-wrap"><table><thead><tr><th>现象</th><th>原因</th><th>修正</th></tr></thead><tbody><tr><td>跳转后无输出</td><td>VTOR 没设 / PC 取错 / App 没烧进去</td><td>读 <code>0x08010000</code> 前两个字</td></tr><tr><td>主循环跑，一开中断就崩</td><td>VTOR 仍指向 Bootloader</td><td>在 <code>HAL_Init()</code> 前设 VTOR</td></tr><tr><td>跳转后串口乱码</td><td>时钟没还原或 App 没重配时钟</td><td><code>HAL_RCC_DeInit()</code></td></tr><tr><td>跳转后立刻 HardFault</td><td>SP 非法或 PC 最低位为 0</td><td>用 <code>app_is_valid()</code> 检查</td></tr><tr><td>升级中途重启</td><td>IWDG 超时</td><td>App → Bootloader 走复位；升级时喂狗</td></tr><tr><td>跳转后卡在 <code>Error_Handler</code></td><td>外设状态残留</td><td>清理 Bootloader 用过的外设</td></tr></tbody></table></div>
+<h2 id="s37" class="section-title"><span class="num">3.7</span>典型考题 QA</h2>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>为什么跳转前要 `__disable_irq()`，跳转前又要 `__enable_irq()`？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>关中断是为了让清 NVIC、搬 VTOR、设 MSP 的过程原子，不被打断；开中断是因为复位后 PRIMASK 默认为 0，App 期望中断可用。若忘记开，App 的 SysTick 和串口中断都不会响应。</p></div>
+</div>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>为什么先设 VTOR 再设 MSP？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>两者之间如果有中断插入，CPU 需要正确的向量表；MSP 在调用入口函数前设置即可。更稳妥的顺序是全程关中断，直到最后一步再开。</p></div>
+</div>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>跳转时可以直接调用 `Reset_Handler` 的地址吗？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>可以，但要使用向量表第二项的值（最低位为 1）。不能调用向量表第一项（那是 MSP，不是函数）。</p></div>
+</div>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>为什么 App → Bootloader 推荐复位而不是直接跳？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>IWDG 启动后无法关闭。直接跳会让 Bootloader 继承正在倒计时的看门狗，擦除时间稍长就复位。复位能清掉 IWDG、时钟和外设状态，是最干净的交接。</p></div>
+</div>
+      </main>
+    </div>
+  </div>
+<nav class="pager" aria-label="翻页"><a class="pager-link pager-prev" href="ch02.html"><span class="pager-label">上一页</span><span>Flash 存储与扇区</span></a><a class="pager-link pager-next" href="ch04.html"><span class="pager-label">下一页</span><span>App 重定位与 VTOR</span></a></nav>
+  <footer class="footer">
+    <p>STM32F407 Bootloader 复习资料 · 基于 RM2027 C 板仓库整理 · 2026-11-13</p>
+    <p><a href="sitemap.html">站点地图</a> · <a href="index.html">返回首页</a></p>
+  </footer>
+  <a href="#" class="back-top" aria-label="返回顶部">↑</a>
+  <script src="assets/js/main.js"></script>
+</body>
+</html>

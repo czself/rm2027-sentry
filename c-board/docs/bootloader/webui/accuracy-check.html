@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Bootloader 复习资料的计算题复核记录与来源说明。">
+  <title>答案准确性检查 · STM32F407 Bootloader 复习</title>
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="assets/css/base.css">
+  <link rel="stylesheet" href="assets/css/components.css">
+  <link rel="stylesheet" href="assets/css/animations.css">
+</head>
+<body>
+  <div class="read-progress" aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="主导航">
+    <div class="nav-inner">
+      <a class="nav-brand" href="index.html"><span class="nav-mark">B</span>STM32F407 Bootloader</a>
+      <button class="nav-toggle" type="button" aria-label="展开导航" aria-expanded="false">☰</button>
+      <div class="nav-menu">
+        <a class="nav-link" href="index.html">首页</a>
+        <span class="nav-group-label">章节</span>
+        <a class="nav-link" href="ch01.html">01 启动流程</a><a class="nav-link" href="ch02.html">02 Flash 扇区</a><a class="nav-link" href="ch03.html">03 Bootloader 跳转</a><a class="nav-link" href="ch04.html">04 App 重定位</a><a class="nav-link" href="ch05.html">05 UART IAP</a><a class="nav-link" href="ch06.html">06 可靠性与回滚</a><a class="nav-link" href="ch07.html">07 调试与恢复</a>
+        <span class="nav-group-label">复习题</span>
+        <a class="nav-link" href="review01.html">复习题（一）</a><a class="nav-link active" href="accuracy-check.html">准确性检查</a><a class="nav-link" href="sitemap.html">站点地图</a>
+      </div>
+    </div>
+  </nav>
+  <header class="page-head">
+    <p class="eyebrow">复核记录</p>
+    <h1>答案准确性检查</h1>
+    <p class="subtitle">计算题复算方法、结果一致性、来源与待确认项。</p>
+    <div class="page-tags"><span class="tag tag-blue">复核</span></div>
+  </header>
+  <div class="container">
+    <div class="layout">
+      <aside class="toc">
+        <p class="toc-title">本页目录</p>
+        <a class="toc-link toc-l2" href="#sec-9-1">一、复核结论</a><a class="toc-link toc-l2" href="#sec-9-2">二、复核方法</a><a class="toc-link toc-l3" href="#s21">2.1 第 17 题：分区与扇区</a><a class="toc-link toc-l3" href="#s22">2.2 第 18 题：UART 传输时间</a><a class="toc-link toc-l3" href="#s23">2.3 第 19 题：跳转合法性</a><a class="toc-link toc-l3" href="#s24">2.4 第 20 题：CRC16-CCITT 帧</a><a class="toc-link toc-l2" href="#sec-9-3">三、来源与冲突</a><a class="toc-link toc-l2" href="#sec-9-4">四、待人工确认项</a><a class="toc-link toc-l2" href="#sec-9-5">五、修正记录</a>
+      </aside>
+      <main>
+<div class="quote"><p class="quote-label">提示</p><p>复核日期：2026-11-13 复核范围：<code>review01.md</code> 中的第 17–20 题（计算与分析题） 复核原则：<strong>先保证答案正确，再追求页面好看；过程错误即使数值碰巧正确也要修正。</strong></p></div>
+<h2 id="sec-9-1" class="section-title">一、复核结论</h2>
+<div class="tbl-wrap"><table><thead><tr><th>题号</th><th>题型</th><th>最终答案</th><th>复核状态</th></tr></thead><tbody><tr><td>17</td><td>分区与扇区计算</td><td>48 KB + 16 KB + 960 KB = 1024 KB；300 KB 擦扇区 4、5、6</td><td>已复核</td></tr><tr><td>18</td><td>UART 传输时间</td><td>300 包；310200 字节；约 26.93 s</td><td>已复核</td></tr><tr><td>19</td><td>跳转合法性判断</td><td>仅用例 A 合法</td><td>已复核</td></tr><tr><td>20</td><td>CRC16-CCITT 帧</td><td><code>0xA129</code>，帧尾 <code>29 A1</code></td><td>已复核</td></tr></tbody></table></div>
+<h2 id="sec-9-2" class="section-title">二、复核方法</h2>
+<h3 id="s21"><span class="num">2.1</span>第 17 题：分区与扇区</h3>
+<p><strong>方法一：按扇区表手工累加。</strong></p>
+<ul><li>扇区 0–2：3 × 16 KB = 48 KB；</li><li>扇区 3：16 KB；</li><li>扇区 4–11：64 + 7 × 128 = 960 KB；</li><li>总和：48 + 16 + 960 = 1024 KB。</li></ul>
+<p><strong>方法二：用地址差复算。</strong></p>
+<ul><li>Bootloader：<code>0x0800C000 − 0x08000000 = 0xC000 = 48 KB</code>；</li><li>元数据：<code>0x08010000 − 0x0800C000 = 0x4000 = 16 KB</code>；</li><li>App：<code>0x08100000 − 0x08010000 = 0xF0000 = 960 KB</code>；</li><li>总计：<code>0x100000 = 1024 KB</code>。</li></ul>
+<p><strong>300 KB 实际擦除范围（方法：逐扇区累加）：</strong></p>
+<div class="tbl-wrap"><table><thead><tr><th>扇区</th><th>本扇区大小</th><th>累计</th><th>是否覆盖 300 KB</th></tr></thead><tbody><tr><td>4</td><td>64 KB</td><td>64 KB</td><td>否</td></tr><tr><td>5</td><td>128 KB</td><td>192 KB</td><td>否</td></tr><tr><td>6</td><td>128 KB</td><td>320 KB</td><td>是</td></tr></tbody></table></div>
+<p>结论：擦扇区 4、5、6，共 3 个。两种方法结果一致。</p>
+<h3 id="s22"><span class="num">2.2</span>第 18 题：UART 传输时间</h3>
+<p><strong>公式法：</strong></p>
+<div class="code-block"><span class="code-lang">text</span><pre><code>包数      = ceil(300 × 1024 / 1024) = 300
+每帧字节  = 1024 + 8 + 2 = 1034
+总字节    = 300 × 1034 = 310200
+总 bit    = 310200 × 10 = 3102000
+时间      = 3102000 / 115200 ≈ 26.927 s</code></pre><button class="code-copy" type="button">复制</button></div>
+<p><strong>脚本复算（整数毫秒）：</strong></p>
+<div class="code-block"><span class="code-lang">text</span><pre><code>packets = 300
+total_bytes = 310200
+time_ms = 310200 * 10 * 1000 // 115200 = 26927</code></pre><button class="code-copy" type="button">复制</button></div>
+<p>即 <strong>26.927 秒</strong>，四舍五入为 26.93 s。与公式法一致。</p>
+<p><strong>边界检查：</strong></p>
+<ul><li>300 KB 恰好是 1024 字节的整数倍（300 包），没有“最后一包不足”的情况；</li><li>若题目改成 512 字节 payload：600 包 × (512+10) = 313200 字节，时间约 27.19 s，开销占比更高；</li><li>ACK 帧和擦除时间未计入，题目已明确“理想传输时间”。</li></ul>
+<h3 id="s23"><span class="num">2.3</span>第 19 题：跳转合法性</h3>
+<p>规则来源：<code>ch03.html#s31</code> 的 <code>app_is_valid()</code>。</p>
+<div class="tbl-wrap"><table><thead><tr><th>用例</th><th>SP</th><th>PC</th><th>规则检查</th><th>结论</th></tr></thead><tbody><tr><td>A</td><td><code>0x20020000</code></td><td><code>0x08010401</code></td><td>SP 对齐且在 [0x20000000, 0x20020000]；PC 在 [0x08010000, 0x08100000) 且为奇数</td><td>合法</td></tr><tr><td>B</td><td><code>0x20030000</code></td><td><code>0x08010401</code></td><td>SP 超出 0x20020000</td><td>非法</td></tr><tr><td>C</td><td><code>0x2001FFE0</code></td><td><code>0x08010400</code></td><td>PC 最低位为 0</td><td>非法</td></tr><tr><td>D</td><td><code>0x10000000</code></td><td><code>0x08010401</code></td><td>SP 落在 CCM，不在规则允许的 SRAM 区间</td><td>非法</td></tr><tr><td>E</td><td><code>0x2001FFF8</code></td><td><code>0x0800FFFD</code></td><td>PC 小于 APP_BASE</td><td>非法</td></tr></tbody></table></div>
+<p>一致性检查：</p>
+<ul><li>A 的 SP 等于栈顶上限，规则使用 <code>&gt;</code> 而不是 <code>&gt;=</code>，所以合法；</li><li>C 的 PC 是 4 字节对齐的偶数，实际会触发 UsageFault；</li><li>D 的 CCM 地址虽然可以被内核访问，但本仓库规则只接受 SRAM 区间，因此判非法；</li><li>E 的 PC 落在 Bootloader/元数据区，跳过去会执行错误代码。</li></ul>
+<h3 id="s24"><span class="num">2.4</span>第 20 题：CRC16-CCITT 帧</h3>
+<p>输入 body：</p>
+<div class="code-block"><span class="code-lang">text</span><pre><code>01 03 01 00 04 00 00 10 00 00</code></pre><button class="code-copy" type="button">复制</button></div>
+<p>参数：poly <code>0x1021</code>，init <code>0xFFFF</code>，不反射，无最终异或（CCITT-FALSE）。</p>
+<p><strong>方法一：逐位算法。</strong></p>
+<div class="code-block"><span class="code-lang">text</span><pre><code>crc = 0xFFFF
+对每个字节：crc ^= byte &lt;&lt; 8；重复 8 次：若最高位为 1，crc = (crc &lt;&lt; 1) ^ 0x1021，否则 crc &lt;&lt;= 1
+结果：0xA129</code></pre><button class="code-copy" type="button">复制</button></div>
+<p><strong>方法二：查表算法。</strong></p>
+<p>用 256 项 CRC16-CCITT 表，按 <code>crc = (crc &lt;&lt; 8) ^ table[((crc &gt;&gt; 8) ^ byte) &amp; 0xFF]</code> 计算。独立脚本运行结果同样为 <code>0xA129</code>。</p>
+<p><strong>帧组装：</strong></p>
+<div class="code-block"><span class="code-lang">text</span><pre><code>magic  version cmd  seq     len     payload          crc16（小端）
+A5 5A  01      03   01 00   04 00   00 10 00 00     29 A1</code></pre><button class="code-copy" type="button">复制</button></div>
+<p>完整帧：<code>A5 5A 01 03 01 00 04 00 00 10 00 00 29 A1</code>。</p>
+<p>一致性检查：</p>
+<ul><li>CRC 覆盖范围是 <code>version..payload</code>，不含 magic；</li><li>CRC 字段本身按小端写入，字节顺序为 <code>29 A1</code>；</li><li>若误按大端写入，帧尾会变成 <code>A1 29</code>，Bootloader 校验失败。</li></ul>
+<h2 id="sec-9-3" class="section-title">三、来源与冲突</h2>
+<div class="tbl-wrap"><table><thead><tr><th>项目</th><th>说明</th></tr></thead><tbody><tr><td>官方 PPT / 讲义</td><td><strong>缺失</strong>（P0 缺失）</td></tr><tr><td>真题 / 教师答案</td><td><strong>缺失</strong>（P1 缺失）</td></tr><tr><td>章节内容来源</td><td>本仓库代码、STM32F407 数据手册、ST RM0090、ST PM0214</td></tr><tr><td>题目来源</td><td>模型生成，非真题</td></tr><tr><td>计算题复核</td><td>逐题独立复算，方法与结果见上</td></tr><tr><td>冲突记录</td><td>暂无教师答案可对照；拿到真题后需重新校准</td></tr></tbody></table></div>
+<h2 id="sec-9-4" class="section-title">四、待人工确认项</h2>
+<ol><li><strong>F407 擦除 960 KB 的实际耗时</strong>：文中写 1–2 秒是典型值，实际受芯片、电压、温度影响；上板时应实测。</li><li><strong>IWDG 超时 1000 ms</strong>：来自 <code>applications/robot/config/robot_config.h:197</code>，但 LSI 频率有偏差，实际超时范围需按芯片手册计算。</li><li><strong>OpenOCD 直连 DAP 的行为</strong>：<code>CMD_INFO failed</code> 和 HID 后端的 <code>buffer overflow</code> 是本机 OpenOCD 0.12.0 的实测现象，其他版本可能不同。</li><li><strong>板上固件版本</strong>：2026-11-12 实测复位向量为 <code>0x08017389</code>，与 <code>build/output/app.bin</code> 的 <code>0x08017289</code> 不一致；做实验前需重烧基线。</li><li><strong>本课程无真题</strong>：题量与题型是按学习目标设计的，不代表实际考试结构。</li></ol>
+<h2 id="sec-9-5" class="section-title">五、修正记录</h2>
+<div class="tbl-wrap"><table><thead><tr><th>日期</th><th>题目</th><th>原内容</th><th>修正</th><th>原因</th></tr></thead><tbody><tr><td>2026-11-13</td><td>第 18 题</td><td>初稿曾按每帧 1036 字节估算</td><td>改为 1034 字节（8 字节头 + 1024 payload + 2 CRC）</td><td>帧头是 8 字节，不是 10 字节；避免多算 2 字节</td></tr><tr><td>2026-11-13</td><td>第 17 题</td><td>初稿只写“擦 8 个扇区”</td><td>补充“按实际 300 KB 擦 3 个扇区”</td><td>题目要求按实际长度，不能默认擦满 App 区</td></tr></tbody></table></div>
+      </main>
+    </div>
+  </div>
+<nav class="pager" aria-label="翻页"><a class="pager-link pager-prev" href="review01.html"><span class="pager-label">上一页</span><span>Bootloader 复习题（一）</span></a><a class="pager-link pager-next" href="sitemap.html"><span class="pager-label">下一页</span><span>站点地图</span></a></nav>
+  <footer class="footer">
+    <p>STM32F407 Bootloader 复习资料 · 基于 RM2027 C 板仓库整理 · 2026-11-13</p>
+    <p><a href="sitemap.html">站点地图</a> · <a href="index.html">返回首页</a></p>
+  </footer>
+  <a href="#" class="back-top" aria-label="返回顶部">↑</a>
+  <script src="assets/js/main.js"></script>
+</body>
+</html>

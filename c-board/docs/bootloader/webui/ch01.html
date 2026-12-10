@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="STM32F407 复位序列、MSP/PC、Reset_Handler、向量表与 VTOR。">
+  <title>启动流程与向量表 · STM32F407 Bootloader 复习</title>
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="assets/css/base.css">
+  <link rel="stylesheet" href="assets/css/components.css">
+  <link rel="stylesheet" href="assets/css/animations.css">
+</head>
+<body>
+  <div class="read-progress" aria-hidden="true"></div>
+
+  <nav class="nav" aria-label="主导航">
+    <div class="nav-inner">
+      <a class="nav-brand" href="index.html"><span class="nav-mark">B</span>STM32F407 Bootloader</a>
+      <button class="nav-toggle" type="button" aria-label="展开导航" aria-expanded="false">☰</button>
+      <div class="nav-menu">
+        <a class="nav-link" href="index.html">首页</a>
+        <span class="nav-group-label">章节</span>
+        <a class="nav-link active" href="ch01.html">01 启动流程</a><a class="nav-link" href="ch02.html">02 Flash 扇区</a><a class="nav-link" href="ch03.html">03 Bootloader 跳转</a><a class="nav-link" href="ch04.html">04 App 重定位</a><a class="nav-link" href="ch05.html">05 UART IAP</a><a class="nav-link" href="ch06.html">06 可靠性与回滚</a><a class="nav-link" href="ch07.html">07 调试与恢复</a>
+        <span class="nav-group-label">复习题</span>
+        <a class="nav-link" href="review01.html">复习题（一）</a><a class="nav-link" href="accuracy-check.html">准确性检查</a><a class="nav-link" href="sitemap.html">站点地图</a>
+      </div>
+    </div>
+  </nav>
+  <header class="page-head">
+    <p class="eyebrow">第 1 章 · 基础</p>
+    <h1>启动流程与向量表</h1>
+    <p class="subtitle">复位后 CPU 从哪里取栈顶和入口？向量表为什么决定了一切？</p>
+    <div class="page-tags"><span class="stars" aria-label="5 星重点">★★★★★</span><span class="tag tag-blue">必考</span><span class="tag tag-accent">基础</span></div>
+  </header>
+  <div class="container">
+    <div class="layout">
+      <aside class="toc">
+        <p class="toc-title">本页目录</p>
+        <a class="toc-link toc-l2" href="#s11">1.1 复位瞬间：硬件只做两件事</a><a class="toc-link toc-l2" href="#s12">1.2 启动文件调用链</a><a class="toc-link toc-l2" href="#s13">1.3 向量表结构</a><a class="toc-link toc-l2" href="#s14">1.4 VTOR 与中断重定位</a><a class="toc-link toc-l2" href="#s15">1.5 本仓库的启动现场</a><a class="toc-link toc-l2" href="#s16">1.6 易混对比</a><a class="toc-link toc-l2" href="#s17">1.7 典型考题 QA</a>
+      </aside>
+      <main>
+<div class="quote"><p class="quote-label">提示</p><p>本章星级：★★★★★　题型：选择、填空、简答 一句话：<strong>谁占据 0x08000000，谁就先跑；谁掌握 VTOR，谁就掌握中断。</strong></p></div>
+<h2 id="s11" class="section-title"><span class="num">1.1</span>复位瞬间：硬件只做两件事</h2>
+<p>Cortex-M4 复位后不会先执行某条“启动指令”，而是直接从 Flash 起始地址读出两个 32 位字：</p>
+<div class="tbl-wrap"><table><thead><tr><th>地址</th><th>读出的内容</th><th>用途</th></tr></thead><tbody><tr><td><code>0x08000000</code></td><td>初始 <strong>MSP</strong>（栈顶）</td><td>硬件把值装入主栈指针</td></tr><tr><td><code>0x08000004</code></td><td><strong>Reset_Handler</strong> 地址</td><td>硬件把值装入 PC，开始执行</td></tr></tbody></table></div>
+<p>所以向量表的前两个字是<strong>数据</strong>，不是代码。你用 <code>objdump</code> 看到的 <code>.isr_vector</code> 段，第一项就是栈顶地址。</p>
+<p>本仓库当前实测（2026-11-12，通过 DAP 读 C 板）：</p>
+<div class="tbl-wrap"><table><thead><tr><th>地址</th><th>值</th><th>含义</th></tr></thead><tbody><tr><td><code>0x08000000</code></td><td><code>0x20020000</code></td><td>SRAM 128 KB 的栈顶</td></tr><tr><td><code>0x08000004</code></td><td><code>0x08017389</code></td><td>Reset_Handler，最低位为 1（Thumb）</td></tr></tbody></table></div>
+<div class="quote"><p class="quote-label">注意</p><p><code>0x08017389</code> 的最低位是 1，不是地址写错。Cortex-M 只支持 Thumb 指令集，函数地址最低位为 1 表示“Thumb 状态”。</p></div>
+<h2 id="s12" class="section-title"><span class="num">1.2</span>启动文件调用链</h2>
+<p><code>platform/boards/rm_f407/startup/startup_stm32f407xx.s</code> 里的 <code>Reset_Handler</code> 做五件事：</p>
+<div class="code-block"><span class="code-lang">asm</span><pre><code>Reset_Handler:
+  ldr   sp, =_estack     ; 1. 设置栈顶（其实硬件已装过一次，这里再确认）
+  ; 2. 把 .data 初值从 Flash 复制到 SRAM
+  ; 3. 把 .bss 清零
+  bl    SystemInit       ; 4. 时钟/FPU/向量表等系统初始化
+  bl    __libc_init_array; 5. C++ 静态构造等
+  bl    main</code></pre><button class="code-copy" type="button">复制</button></div>
+<p>对应到本仓库：</p>
+<div class="tbl-wrap"><table><thead><tr><th>阶段</th><th>文件</th><th>说明</th></tr></thead><tbody><tr><td>向量表 + 启动汇编</td><td><code>startup/startup_stm32f407xx.s</code></td><td>链接到 Flash 最前面</td></tr><tr><td>链接布局</td><td><code>linker/STM32F407IGHx_FLASH.ld</code></td><td><code>.isr_vector</code> 第一个段</td></tr><tr><td><code>SystemInit()</code></td><td><code>generated/system_stm32f4xx.c</code></td><td>默认<strong>不设置</strong> VTOR</td></tr><tr><td><code>main()</code></td><td><code>firmware/rm_f407/main.c:78</code></td><td><code>HAL_Init()</code> → 时钟 → 外设 → FreeRTOS</td></tr></tbody></table></div>
+<div class="quote"><p class="quote-label">教学点</p><p><code>Reset_Handler</code> 里 <code>ldr sp, =_estack</code> 看起来和硬件加载 MSP 重复，但这是为了不依赖链接器符号与向量表内容完全一致，属于防御性写法。</p></div>
+<h2 id="s13" class="section-title"><span class="num">1.3</span>向量表结构</h2>
+<p>Cortex-M4 的向量表是固定顺序的 4 字节表：</p>
+<div class="tbl-wrap"><table><thead><tr><th>偏移</th><th>异常/中断</th><th>说明</th></tr></thead><tbody><tr><td><code>0x00</code></td><td>初始 MSP</td><td>不是函数</td></tr><tr><td><code>0x04</code></td><td>Reset</td><td>复位入口</td></tr><tr><td><code>0x08</code></td><td>NMI</td><td>不可屏蔽中断</td></tr><tr><td><code>0x0C</code></td><td>HardFault</td><td>硬件错误</td></tr><tr><td><code>0x10</code></td><td>MemManage</td><td>内存管理错误</td></tr><tr><td><code>0x14</code></td><td>BusFault</td><td>总线错误</td></tr><tr><td><code>0x18</code></td><td>UsageFault</td><td>用法错误</td></tr><tr><td><code>0x2C</code></td><td>SVCall</td><td>系统调用</td></tr><tr><td><code>0x30</code></td><td>DebugMon</td><td>调试监控</td></tr><tr><td><code>0x34</code></td><td>PendSV</td><td>可挂起系统调用（RTOS 常用）</td></tr><tr><td><code>0x38</code></td><td>SysTick</td><td>系统节拍</td></tr><tr><td><code>0x40</code> 起</td><td>IRQ0、IRQ1…</td><td>外设中断，顺序由 NVIC 编号决定</td></tr></tbody></table></div>
+<p>本仓库的 <code>g_pfnVectors</code> 就是按这个顺序排列的。FreeRTOS 会使用 PendSV、SysTick 和 SVC，把任务切换、节拍和系统调用挂到对应表项上。</p>
+<h2 id="s14" class="section-title"><span class="num">1.4</span>VTOR 与中断重定位</h2>
+<p><code>SCB-&gt;VTOR</code>（Vector Table Offset Register）决定 CPU 去哪里找向量表。</p>
+<ul><li>复位值：<code>0x00000000</code>；</li><li>STM32 从 Flash 启动时，<code>0x00000000</code> 被映射到 <code>0x08000000</code>，所以 App 放在 <code>0x08000000</code> 时“不设 VTOR”也能工作；</li><li>App 一旦搬到 <code>0x08010000</code>，必须把 VTOR 改成 <code>0x08010000</code>，否则所有中断都会进入 <strong>Bootloader 的向量表</strong>。</li></ul>
+<p>写入 VTOR 的规范做法：</p>
+<div class="code-block"><span class="code-lang">c</span><pre><code>SCB-&gt;VTOR = APP_BASE;   /* APP_BASE = 0x08010000 */
+__DSB();
+__ISB();</code></pre><button class="code-copy" type="button">复制</button></div>
+<p>要求：</p>
+<ol><li>地址必须满足对齐要求（Cortex-M4 的 VTOR 低 7 位保留，即 128 字节对齐）；</li><li>写入后加 <code>__DSB()</code> / <code>__ISB()</code>，保证后续取指和中断立即看到新表；</li><li><strong>必须在任何中断被使能之前完成</strong>。<code>HAL_Init()</code> 会启动 SysTick 中断，所以最晚要在 <code>HAL_Init()</code> 之前设置。</li></ol>
+<div class="quote"><p class="quote-label">坑</p><p>只在主循环里“看起来正常”不代表 VTOR 正确。主循环不依赖中断，但 SysTick、串口、CAN 一旦触发，就会暴露问题。</p></div>
+<h2 id="s15" class="section-title"><span class="num">1.5</span>本仓库的启动现场</h2>
+<p>当前仓库<strong>没有 Bootloader</strong>，<code>app.elf</code> 直接链接在 <code>0x08000000</code>。<code>SystemInit()</code> 中 VTOR 相关代码默认关闭：</p>
+<div class="code-block"><span class="code-lang">c</span><pre><code>/* platform/boards/rm_f407/generated/system_stm32f4xx.c:94 */
+/* #define USER_VECT_TAB_ADDRESS */</code></pre><button class="code-copy" type="button">复制</button></div>
+<p>因此：</p>
+<ul><li>现在 App 能正常跑，是因为它就在 <code>0x08000000</code>，VTOR 复位值通过 Flash 别名恰好指向它；</li><li>做 App 重定位时，必须显式补上 VTOR（见第 4 章）。</li></ul>
+<p>另外，2026-11-12 实测板上 <code>0x08000004</code> 是 <code>0x08017389</code>，而 <code>build/output/app.bin</code>（2026-10-23 构建）是 <code>0x08017289</code>，说明板上不是这份构建。做实验前先重烧基线，避免把“固件版本不同”误判成“跳转失败”。</p>
+<h2 id="s16" class="section-title"><span class="num">1.6</span>易混对比</h2>
+<div class="contrast">
+  <div class="contrast-a"><h4>MSP</h4><p>主栈指针，复位时从向量表第一个字加载；中断和裸机代码默认使用它。</p></div>
+  <div class="contrast-b"><h4>PSP</h4><p>进程栈指针，RTOS 可让任务使用它；复位时不会自动加载。</p></div>
+</div>
+<div class="contrast">
+  <div class="contrast-a"><h4>复位向量</h4><p>向量表第二项，只决定复位后的第一条指令。</p></div>
+  <div class="contrast-b"><h4>中断向量</h4><p>向量表其余表项，由 VTOR 指向的表统一管理，覆盖所有异常和外设中断。</p></div>
+</div>
+<h2 id="s17" class="section-title"><span class="num">1.7</span>典型考题 QA</h2>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>复位时 MSP 的值从哪里来？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>从 Flash 起始地址 <code>0x08000000</code> 读出的第一个 32 位字。硬件把它装入 MSP，然后从 <code>0x08000004</code> 读 Reset_Handler 地址装入 PC。</p></div>
+</div>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>为什么 Reset_Handler 地址的最低位是 1？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>Cortex-M 只支持 Thumb 指令集，函数地址最低位为 1 表示 Thumb 状态。若最低位为 0，跳转后可能进入 ARM 状态并触发 UsageFault。</p></div>
+</div>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>App 搬到 0x08010000 后不设 VTOR，会发生什么？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>中断仍然进入 Bootloader 的向量表。典型现象是：主循环能跑，但一开 SysTick、串口或定时器中断就 HardFault 或跑飞。</p></div>
+</div>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>VTOR 对对齐有什么要求？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>Cortex-M4 的 VTOR 低 7 位保留，因此向量表地址要 128 字节对齐。<code>0x08010000</code> 自然满足。</p></div>
+</div>
+<div class="qa-item">
+  <button class="qa-q" type="button" aria-expanded="false" onclick="toggleQA(this)"><span>向量表第一个字是函数地址吗？</span><span class="qa-arrow">▸</span></button>
+  <div class="qa-a"><p>不是。第一个字是初始 MSP，是数据；第二个字才是 Reset_Handler 地址。把第一个字当函数调用会直接崩。</p></div>
+</div>
+      </main>
+    </div>
+  </div>
+<nav class="pager" aria-label="翻页"><a class="pager-link pager-prev" href="index.html"><span class="pager-label">上一页</span><span>复习总览</span></a><a class="pager-link pager-next" href="ch02.html"><span class="pager-label">下一页</span><span>Flash 存储与扇区</span></a></nav>
+  <footer class="footer">
+    <p>STM32F407 Bootloader 复习资料 · 基于 RM2027 C 板仓库整理 · 2026-11-13</p>
+    <p><a href="sitemap.html">站点地图</a> · <a href="index.html">返回首页</a></p>
+  </footer>
+  <a href="#" class="back-top" aria-label="返回顶部">↑</a>
+  <script src="assets/js/main.js"></script>
+</body>
+</html>

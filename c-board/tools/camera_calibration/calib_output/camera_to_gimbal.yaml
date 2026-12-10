@@ -1,0 +1,23 @@
+gimbal2camera:
+  xyz:
+  - 0.12463110753347362
+  - -0.024815873350483283
+  - -0.02294943026335361
+  rpy_rad:
+  - -0.04989492866803182
+  - -0.02247970310834413
+  - 0.0279268264242575
+  rpy_deg:
+  - -2.8587688317845217
+  - -1.2879921128152365
+  - 1.6000892893043788
+  note: gimbal_link -> camera_link；填 launch_params.yaml
+solver:
+  pitch_sign: -1
+  kept_pairs: 22
+  total_pairs: 24
+quality:
+  n_poses: 25
+  board_spread_std_m: 0.06497908497206129
+  board_spread_max_rot_deg: 7.814717707394483
+  camera_link_gimbal_angle_deg: 3.505418231376543
