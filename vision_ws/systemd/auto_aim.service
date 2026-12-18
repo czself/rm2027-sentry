@@ -1,0 +1,25 @@
+[Unit]
+Description=RoboMaster Auto‑Aim ROS2 Service
+Documentation=https://github.com/chenjunnn/rm_auto_aim
+After=network-online.target NetworkManager-wait-online.service
+Wants=network-online.target NetworkManager-wait-online.service
+
+[Service]
+Type=simple
+User=myself
+Environment="ROS_DOMAIN_ID=0"
+Environment="COLCON_WS=/home/myself/ros_ws"
+# 等网络真正在线后再给一点余量，避免 FastDDS 在网络未就绪时绑定，
+# 导致开机后其它进程发现不到视觉节点。
+ExecStartPre=-/usr/bin/nm-online -q -t 30
+ExecStartPre=-/bin/sleep 3
+ExecStart=/bin/bash -c 'cd $COLCON_WS && source $COLCON_WS/install/setup.bash && exec ros2 launch rm_vision_bringup vision_bringup.launch.py camera:=hik serial:=rm_serial gimbal:=rm_gimbal detector:=armor_detector tracker:=armor_tracker'
+Restart=on-failure
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=90
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

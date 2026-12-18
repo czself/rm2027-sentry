@@ -1,0 +1,14 @@
+camera: hik
+
+# 云台 -> 相机 安装外参，直接决定自瞄精度，必须实车标定。
+# rpy 必须是 0 0 0：camera_optical_joint 自身的 -pi/2,0,-pi/2 已完成
+# "相机朝 +X 前方"的换算，这里再加 pi 会让光轴指向 -X（朝后），
+# tracker 输出的目标位置会左右镜像。
+# 名字不用 odom：父坐标系是 gimbal_link（见 rm_gimbal_description/urdf）。
+gimbal2camera:
+  xyz: "\"0.1246 -0.0248 -0.0229\""
+  rpy: "\"-0.049895 -0.022480 0.027927\""
+
+detector_log_level: INFO
+tracker_log_level:  INFO
+serial_log_level: INFO

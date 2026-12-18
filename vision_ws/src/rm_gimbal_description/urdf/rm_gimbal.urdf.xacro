@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<!--
+  RM2026 云台描述
+
+  与上游的差异：删除了 odom link 与 floating 类型的 gimbal_joint。
+  gimbal_link 现在是 URDF 的根，理由见 RM2026 仓库
+  docs/vision/vision_protocol.md §1.3：
+
+    - 跟踪器 target_frame = gimbal_link，目标直接表达在云台系；
+    - gimbal_link -> camera_link 是固定外参，静态 TF 即可；
+    - 云台转动由该外参自动补偿，跟踪器无需知道云台当前指向。
+    - 不再需要 odom -> gimbal_link 的浮动 TF，跟踪器也就不会随云台
+      转动而改变参考系。
+
+  odom -> gimbal_link 仍由 rm_serial_driver 发布，但只用于 RViz 可视化。
+-->
+
+<robot name="rm_gimbal"
+  xmlns:xacro="http://ros.org/wiki/xacro">
+
+  <!--
+    云台 -> 相机 安装外参。由 launch 传入（config/launch_params.yaml）。
+    该外参直接决定自瞄精度，必须实车标定，不要沿用默认值。
+  -->
+  <xacro:arg name="xyz" default="0.10 0 0.05" />
+  <xacro:arg name="rpy" default="0 0 0" />
+
+  <!-- 根 link：云台坐标系。X 前，Y 左，Z 上（ROS REP-103）。 -->
+  <link name="gimbal_link" />
+
+  <link name="camera_link" />
+
+  <joint name="camera_joint" type="fixed">
+    <origin xyz="$(arg xyz)" rpy="$(arg rpy)" />
+    <parent link="gimbal_link" />
+    <child link="camera_link" />
+  </joint>
+
+  <link name="camera_optical_frame" />
+
+  <joint name="camera_optical_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="${-pi/2} 0 ${-pi/2}" />
+    <parent link="camera_link" />
+    <child link="camera_optical_frame" />
+  </joint>
+
+</robot>
