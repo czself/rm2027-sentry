@@ -179,6 +179,9 @@ void Chassis_Update(Input_Data_t *input)
     float yaw_offset_rate_rad_s;
     float manual_wz;
     float follow_wz = 0.0f;
+    float follow_kd = CHASSIS_FOLLOW_WZ_KD;
+    float follow_reference_rate_rad_s = 0.0f;
+    float follow_feedforward_gain = 0.0f;
     float translation_wheel_speed_rad_s[4] = {0.0f};
     float rotation_wheel_speed_rad_s[4] = {0.0f};
     float translation_motor_speed_rad_s[4] = {0.0f};
@@ -312,6 +315,22 @@ void Chassis_Update(Input_Data_t *input)
         manual_wz = ClampFloat(input->chassis_rotate_intent, -1.0f, 1.0f) *
                     CHASSIS_MAX_ROTATION_SPEED_RAD_S;
         if (follow_mode != 0U) {
+            if (input->control_mode == ROBOT_CONTROL_FOLLOW) {
+                follow_kd = CHASSIS_MANUAL_FOLLOW_WZ_KD;
+                /* Gimbal_Update publishes this cycle's operator speed target
+                 * before Chassis_Update. It is deg/s, not measured gyro rate.
+                 * Releasing manual Yaw leaves the original hold controller. */
+                if (input->yaw_control_active != 0U &&
+                    CHASSIS_MANUAL_FOLLOW_RATE_FF_GAIN != 0.0f) {
+                    const float yaw_speed_ref_deg_s = Gimbal_GetYawSpeedRef();
+
+                    if (isfinite(yaw_speed_ref_deg_s)) {
+                        follow_reference_rate_rad_s =
+                            yaw_speed_ref_deg_s * ((float)M_PI / 180.0f);
+                        follow_feedforward_gain = CHASSIS_MANUAL_FOLLOW_RATE_FF_GAIN;
+                    }
+                }
+            }
             if (fabsf(CHASSIS_FOLLOW_WZ_KI) > 1e-6f) {
                 float integral_limit =
                     CHASSIS_FOLLOW_WZ_I_MAX_RAD_S /
@@ -324,14 +343,16 @@ void Chassis_Update(Input_Data_t *input)
                 follow_wz_integral = 0.0f;
             }
 
-            if (Chassis_CalculateFollowOutput(
+            if (Chassis_CalculateFollowOutputWithRateFeedforward(
                     yaw_offset_rad,
                     yaw_offset_rate_rad_s,
                     follow_wz_integral,
                     CHASSIS_FOLLOW_WZ_KP,
                     CHASSIS_FOLLOW_WZ_KI,
-                    CHASSIS_FOLLOW_WZ_KD,
+                    follow_kd,
                     CHASSIS_FOLLOW_WZ_MAX,
+                    follow_reference_rate_rad_s,
+                    follow_feedforward_gain,
                     &follow_output)) {
                 follow_wz = follow_output.limited_wz_rad_s;
             }
@@ -446,6 +467,7 @@ void Chassis_Update(Input_Data_t *input)
     tuning_snapshot.follow_p_rad_s = follow_output.p_rad_s;
     tuning_snapshot.follow_i_rad_s = follow_output.i_rad_s;
     tuning_snapshot.follow_d_rad_s = follow_output.d_rad_s;
+    tuning_snapshot.follow_feedforward_rad_s = follow_output.feedforward_rad_s;
     tuning_snapshot.follow_raw_wz_rad_s = follow_output.raw_wz_rad_s;
     tuning_snapshot.follow_limited_wz_rad_s =
         follow_output.limited_wz_rad_s;

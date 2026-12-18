@@ -493,6 +493,15 @@
 #define CHASSIS_FOLLOW_WZ_KD           0.80f
 #define CHASSIS_FOLLOW_WZ_MAX          10.0f       /* [核心] 跟随追赶最大角速度，rad/s */
 #define CHASSIS_FOLLOW_WZ_I_MAX_RAD_S  0.26179939f /* [保护] I 项最大贡献，rad/s */
+
+/* Manual FOLLOW can use a separate damping gain and operator Yaw-speed target
+ * feedforward. Defaults preserve the existing controller in other profiles. */
+#ifndef CHASSIS_MANUAL_FOLLOW_WZ_KD
+#define CHASSIS_MANUAL_FOLLOW_WZ_KD CHASSIS_FOLLOW_WZ_KD
+#endif
+#ifndef CHASSIS_MANUAL_FOLLOW_RATE_FF_GAIN
+#define CHASSIS_MANUAL_FOLLOW_RATE_FF_GAIN 0.0f
+#endif
 /* [保护] 跟随接近正姿态时仅清除小于约 3.33 rpm 的轮电机参考，避免死区过大。 */
 #define CHASSIS_FOLLOW_MOTOR_SPEED_DEADZONE_RAD_S 0.34906585f
 

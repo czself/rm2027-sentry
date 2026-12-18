@@ -27,6 +27,23 @@ bool Chassis_CalculateFollowOutput(
     float max_abs_wz_rad_s,
     ChassisFollowOutput *output)
 {
+    return Chassis_CalculateFollowOutputWithRateFeedforward(
+        yaw_error_rad, yaw_error_rate_rad_s, yaw_error_integral_rad_seconds,
+        kp, ki, kd, max_abs_wz_rad_s, 0.0f, 0.0f, output);
+}
+
+bool Chassis_CalculateFollowOutputWithRateFeedforward(
+    float yaw_error_rad,
+    float yaw_error_rate_rad_s,
+    float yaw_error_integral_rad_seconds,
+    float kp,
+    float ki,
+    float kd,
+    float max_abs_wz_rad_s,
+    float yaw_reference_rate_rad_s,
+    float feedforward_gain,
+    ChassisFollowOutput *output)
+{
     float nearest_yaw_error_rad;
 
     if (output == NULL) {
@@ -38,6 +55,7 @@ bool Chassis_CalculateFollowOutput(
         !isfinite(yaw_error_rate_rad_s) ||
         !isfinite(yaw_error_integral_rad_seconds) ||
         !isfinite(kp) || !isfinite(ki) || !isfinite(kd) ||
+        !isfinite(yaw_reference_rate_rad_s) || !isfinite(feedforward_gain) ||
         !isfinite(max_abs_wz_rad_s) || max_abs_wz_rad_s <= 0.0f) {
         return false;
     }
@@ -52,8 +70,13 @@ bool Chassis_CalculateFollowOutput(
     output->d_rad_s = kd * yaw_error_rate_rad_s;
     output->raw_wz_rad_s = output->p_rad_s + output->i_rad_s +
                            output->d_rad_s;
+    if (feedforward_gain != 0.0f) {
+        output->feedforward_rad_s = feedforward_gain * yaw_reference_rate_rad_s;
+        output->raw_wz_rad_s += output->feedforward_rad_s;
+    }
 
-    if (!isfinite(output->raw_wz_rad_s)) {
+    if (!isfinite(output->feedforward_rad_s) ||
+        !isfinite(output->raw_wz_rad_s)) {
         memset(output, 0, sizeof(*output));
         return false;
     }

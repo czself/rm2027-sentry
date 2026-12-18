@@ -29,6 +29,7 @@ typedef struct {
     float spin_translation_scale;
     float wheel_ref_rad_s[4];
     float wheel_fdb_rad_s[4];
+    float follow_feedforward_rad_s;
 } ChassisTuningSnapshot;
 
 #ifdef __cplusplus

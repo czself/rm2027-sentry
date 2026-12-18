@@ -1,3 +1,4 @@
+#include <float.h>
 #include <stdbool.h>
 #include <math.h>
 #include <stdio.h>
@@ -130,6 +131,88 @@ static void TestFollowControllerSignAndDamping(void)
     CHECK(!Chassis_CalculateFollowOutput(
         NAN, 0.0f, 0.0f, 5.0f, 0.0f, 0.1f, 2.5f, &output));
     CHECK(Near(output.limited_wz_rad_s, 0.0f));
+}
+
+static void TestFollowRateFeedforward(void)
+{
+    const float two_pi = 6.28318530717958647692f;
+    ChassisFollowOutput output;
+    ChassisFollowOutput legacy;
+
+    for (int direction = -1; direction <= 1; direction += 2) {
+        const float sign = (float)direction;
+
+        /* 零跟随误差时，单独验证参考角速度的方向与增益。 */
+        CHECK(Chassis_CalculateFollowOutputWithRateFeedforward(
+            0.0f, 0.0f, 0.0f, 4.0f, 2.0f, 1.0f, 2.5f,
+            sign * 3.0f, 0.5f, &output));
+        CHECK(Near(output.feedforward_rad_s, sign * 1.5f));
+        CHECK(Near(output.raw_wz_rad_s, sign * 1.5f));
+        CHECK(Near(output.limited_wz_rad_s, sign * 1.5f));
+
+        /* 跨周后的反馈为 ±4，反向前馈抵消后为 ±1.5，不能先截断反馈。 */
+        CHECK(Chassis_CalculateFollowOutputWithRateFeedforward(
+            sign * (two_pi + 0.75f), sign * 0.5f, sign * 0.25f,
+            4.0f, 2.0f, 1.0f, 2.5f, -sign * 5.0f, 0.5f, &output));
+        CHECK(Near(output.p_rad_s, sign * 3.0f));
+        CHECK(Near(output.i_rad_s, sign * 0.5f));
+        CHECK(Near(output.d_rad_s, sign * 0.5f));
+        CHECK(Near(output.feedforward_rad_s, -sign * 2.5f));
+        CHECK(Near(output.raw_wz_rad_s, sign * 1.5f));
+        CHECK(Near(output.limited_wz_rad_s, sign * 1.5f));
+
+        /* 两项单独都未饱和，只有相加后超过限幅。 */
+        CHECK(Chassis_CalculateFollowOutputWithRateFeedforward(
+            sign * 0.25f, 0.0f, 0.0f, 4.0f, 2.0f, 1.0f, 2.5f,
+            sign * 2.0f, 1.0f, &output));
+        CHECK(Near(output.raw_wz_rad_s, sign * 3.0f));
+        CHECK(Near(output.limited_wz_rad_s, sign * 2.5f));
+    }
+
+    CHECK(Chassis_CalculateFollowOutput(
+        0.75f, -0.25f, 0.125f, 4.0f, 2.0f, 1.0f, 2.5f, &legacy));
+    CHECK(Chassis_CalculateFollowOutputWithRateFeedforward(
+        0.75f, -0.25f, 0.125f, 4.0f, 2.0f, 1.0f, 2.5f,
+        -FLT_MAX, 0.0f, &output));
+    CHECK(output.p_rad_s == legacy.p_rad_s);
+    CHECK(output.i_rad_s == legacy.i_rad_s);
+    CHECK(output.d_rad_s == legacy.d_rad_s);
+    CHECK(output.raw_wz_rad_s == legacy.raw_wz_rad_s);
+    CHECK(output.limited_wz_rad_s == legacy.limited_wz_rad_s);
+    CHECK(output.feedforward_rad_s == 0.0f);
+    CHECK(legacy.feedforward_rad_s == 0.0f);
+}
+
+static void TestInvalidFollowRateFeedforward(void)
+{
+    static const struct {
+        float error;
+        float kp;
+        float limit;
+        float rate;
+        float gain;
+    } invalid[] = {
+        {NAN, 1.0f, 2.5f, 1.0f, 1.0f},
+        {1.0f, 1.0f, 0.0f, 1.0f, 1.0f},
+        {1.0f, 1.0f, 2.5f, NAN, 0.0f},
+        {1.0f, 1.0f, 2.5f, -INFINITY, 1.0f},
+        {1.0f, 1.0f, 2.5f, 1.0f, NAN},
+        {1.0f, 1.0f, 2.5f, 1.0f, INFINITY},
+        {1.0f, 1.0f, 2.5f, FLT_MAX, 2.0f},     /* 前馈乘积溢出 */
+        {1.0f, FLT_MAX, 2.5f, FLT_MAX, 1.0f},  /* 合并后溢出 */
+    };
+
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        ChassisFollowOutput output = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f};
+        CHECK(!Chassis_CalculateFollowOutputWithRateFeedforward(
+            invalid[i].error, 0.0f, 0.0f, invalid[i].kp, 0.0f, 0.0f,
+            invalid[i].limit, invalid[i].rate, invalid[i].gain, &output));
+        CHECK(output.p_rad_s == 0.0f && output.i_rad_s == 0.0f &&
+              output.d_rad_s == 0.0f && output.feedforward_rad_s == 0.0f &&
+              output.raw_wz_rad_s == 0.0f && output.limited_wz_rad_s == 0.0f);
+    }
+    CHECK(!Chassis_CalculateFollowOutputWithRateFeedforward(
+        0.0f, 0.0f, 0.0f, 4.0f, 2.0f, 1.0f, 2.5f, 1.0f, 1.0f, NULL));
 }
 
 static void TestFullTranslationUsesConfiguredMotorRange(void)
@@ -291,6 +374,8 @@ int main(void)
     TestSpinPreservesRotationAndScalesTranslation();
     TestInvalidNumbersFailClosed();
     TestFollowControllerSignAndDamping();
+    TestFollowRateFeedforward();
+    TestInvalidFollowRateFeedforward();
     TestNavCommandToBody();
     TestNavDeadzoneSelection();
 
