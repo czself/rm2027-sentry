@@ -135,34 +135,34 @@ bool MapEt08Input(const RemoteControlState &remote,
 
     if (sb == REMOTE_SWITCH_UP) {
 #if defined(ROBOT_PROFILE_SENTINEL) && ROBOT_PROFILE_SENTINEL
-        output.control_mode = ROBOT_CONTROL_SPIN_AIM;
+        output.control_mode = ROBOT_CONTROL_SPIN_ALIGN;
 #else
         /* 公共 ET08 适配器保持步兵既有 SPIN 语义；哨兵 profile 才启用组合模式。 */
         output.control_mode = ROBOT_CONTROL_SPIN;
 #endif
     } else if (sb == REMOTE_SWITCH_MIDDLE) {
-        output.control_mode = ROBOT_CONTROL_AUTO_AIM;
+        output.control_mode = ROBOT_CONTROL_AUTO_ALIGN;
     } else {
         output.control_mode = ROBOT_CONTROL_FOLLOW;
     }
 
     if (sc == REMOTE_SWITCH_UP) {
-        output.fire_mode = ROBOT_FIRE_CONTINUOUS;
+        output.deliver_mode = ROBOT_DELIVER_CONTINUOUS;
     } else if (sc == REMOTE_SWITCH_MIDDLE) {
-        output.fire_mode = ROBOT_FIRE_SINGLE;
+        output.deliver_mode = ROBOT_DELIVER_SINGLE;
     } else {
-        output.fire_mode = ROBOT_FIRE_DISABLED;
+        output.deliver_mode = ROBOT_DELIVER_DISABLED;
     }
 
-    output.fire_trigger_down =
+    output.deliver_trigger_down =
         sd == REMOTE_SWITCH_UP ? 1U : 0U;
-    output.fire_trigger_pressed =
+    output.deliver_trigger_pressed =
         ((remote.switch_changed_mask &
           SwitchBit(ET08_CONTROL_SWITCH_SD)) != 0U &&
          sd == REMOTE_SWITCH_UP)
             ? 1U
             : 0U;
-    output.fire_trigger_released =
+    output.deliver_trigger_released =
         ((remote.switch_changed_mask &
           SwitchBit(ET08_CONTROL_SWITCH_SD)) != 0U &&
          sd == REMOTE_SWITCH_DOWN)
@@ -170,10 +170,10 @@ bool MapEt08Input(const RemoteControlState &remote,
             : 0U;
 
     if (output.operator_enable_request == 0U) {
-        output.fire_mode = ROBOT_FIRE_DISABLED;
-        output.fire_trigger_down = 0U;
-        output.fire_trigger_pressed = 0U;
-        output.fire_trigger_released = 0U;
+        output.deliver_mode = ROBOT_DELIVER_DISABLED;
+        output.deliver_trigger_down = 0U;
+        output.deliver_trigger_pressed = 0U;
+        output.deliver_trigger_released = 0U;
         return true;
     }
 

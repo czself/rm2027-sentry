@@ -101,9 +101,38 @@ void DMMotor_SendSpeed(DMMotor_Handle *motor, float speed_rad_s);
 void DMMotor_SendMixed(DMMotor_Handle *motor, float position_rad, float velocity_rad_s, float current);
 
 /* -------------------- 寄存器（上位机同款 0x7FF 通道） -------------------- */
+/* 手册 V1.4 寄存器表：0x07 = MST_ID（反馈帧 ID），0x08 = ESC_ID（接收帧 ID） */
+#define DM_REG_MST_ID 0x07U
+#define DM_REG_ESC_ID 0x08U
+
 void DMMotor_RequestRegister(DMMotor_Handle *motor, uint8_t reg);
 void DMMotor_WriteRegister(DMMotor_Handle *motor, uint8_t reg, const uint8_t value[4]);
+
+/**
+ * @brief 以指定 CAN ID 为目标发送“存储参数”命令（0x7FF 通道）
+ *
+ * @note 存储参数只在电机失能状态下生效，且会擦写片内 flash（约 1 万次寿命）。
+ *       单独拆出来是因为改 ID 时，ESC_ID 一写就立即生效，存储帧该用旧 ID
+ *       还是新 ID 取决于固件是否已经切换寻址，需要调用方两种都试。
+ */
+void DMMotor_SaveRegistersForId(DMMotor_Handle *motor, uint16_t can_id);
 void DMMotor_SaveRegisters(DMMotor_Handle *motor);
+
+/**
+ * @brief 通过 0x7FF 寄存器通道修改电机的接收 ID 与反馈 ID
+ *
+ * 依次写 MST_ID(0x07)、ESC_ID(0x08)，然后分别在旧 ID 和新 ID 下发一次
+ * “存储参数”，覆盖“写寄存器立即生效”和“存储后才切换寻址”两种固件行为。
+ *
+ * @param new_motor_id  新的 CAN 接收 ID（控制帧使用），范围 [0, 0x7FF]
+ * @param new_master_id 新的反馈帧 ID，范围 [0, 0x7FF]
+ *
+ * @warning 电机必须处于失能状态；总线上不要有同 ID 的其他电机。
+ * @note  本函数只负责把帧发出去，不会重建反馈接收通道。改完后应重新
+ *        DMMotor_Init() 新的 ID，或保持相同的 master 走共享反馈通道。
+ * @return true 表示参数帧已全部发出（不代表电机一定接受）
+ */
+bool DMMotor_ChangeCanId(DMMotor_Handle *motor, uint16_t new_motor_id, uint16_t new_master_id);
 
 #ifdef __cplusplus
 }

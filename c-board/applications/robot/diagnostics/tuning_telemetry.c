@@ -1,13 +1,53 @@
 #include "tuning_telemetry.h"
 
+_Static_assert((TUNING_RX_DMA_SIZE & (TUNING_RX_DMA_SIZE - 1U)) == 0U,
+               "Ring indexing must survive uint32_t counter rollover");
+
+void TuningTelemetry_RxDrain(TuningTelemetryRx *rx,
+                             const uint8_t ring[TUNING_RX_DMA_SIZE],
+                             uint32_t before, uint32_t after,
+                             void (*on_line)(const char *))
+{
+    /* Only [after - capacity, before) was stable throughout the copy. */
+    const uint32_t advanced = after - before;
+    if (advanced >= TUNING_RX_DMA_SIZE ||
+        before - rx->consumed > TUNING_RX_DMA_SIZE - advanced) {
+        rx->consumed = after - TUNING_RX_DMA_SIZE;
+        rx->length = 0U;
+        rx->discarding = true;
+        if (advanced >= TUNING_RX_DMA_SIZE) {
+            return;
+        }
+    }
+
+    while (rx->consumed != before) {
+        uint8_t byte = ring[rx->consumed++ % TUNING_RX_DMA_SIZE];
+        if (byte == '\r' || byte == '\n') {
+            if (!rx->discarding && rx->length != 0U) {
+                rx->line[rx->length] = '\0';
+                on_line(rx->line);
+            }
+            rx->length = 0U;
+            rx->discarding = false;
+        } else if (byte == '\0' || rx->length == sizeof(rx->line) - 1U) {
+            /* Never execute a truncated prefix or suffix as a command. */
+            rx->discarding = true;
+        } else if (!rx->discarding) {
+            rx->line[rx->length++] = (char)byte;
+        }
+    }
+}
+
+#ifndef TUNING_TELEMETRY_RX_ONLY
 #include <string.h>
 
 #include "chassis.h"
 #include "robot_config.h"
 #include "gimbal.h"
+#include "gimbal_units.h"
 #include "input.h"
 #include "robot_app.h"
-#include "shoot.h"
+#include "deliver.h"
 #include "rm_critical.h"
 #include "rm_time.h"
 #include "usart.h"
@@ -27,15 +67,9 @@ static uint32_t tuning_sent_count;
 static uint32_t tuning_dropped_count;
 
 #if ROBOT_TUNING_TELEMETRY_ENABLE
-#define TUNING_CMD_LINE_MAX 64U
-#define TUNING_RX_DMA_SIZE  256U
 static uint8_t tuning_rx_dma[TUNING_RX_DMA_SIZE];
-static uint16_t tuning_rx_last_pos;
-static volatile char tuning_rx_line[TUNING_CMD_LINE_MAX];
-static volatile uint16_t tuning_rx_len;
-static volatile uint8_t tuning_rx_overflowed;
-static volatile char tuning_cmd_line[TUNING_CMD_LINE_MAX];
-static volatile uint8_t tuning_cmd_ready;
+static volatile uint32_t tuning_rx_completed;
+static TuningTelemetryRx tuning_rx;
 static bool tuning_rx_started;
 static bool tuning_axis_yaw;
 #endif
@@ -237,7 +271,7 @@ uint16_t TuningTelemetry_GetLoaderChannels(float channels[])
 {
     DJIMotorTuningSnapshot motor;
 
-    if (!Shoot_GetMotorTuningSnapshot(SHOOT_MOTOR_LOADER, &motor)) {
+    if (!Deliver_GetMotorTuningSnapshot(DELIVER_MOTOR_LOADER, &motor)) {
         return 0U;
     }
     return GetDjiCascadeMotorChannels(&motor, MOTOR_SPEED_DEG_PER_SEC,
@@ -248,7 +282,7 @@ uint16_t TuningTelemetry_GetFrictionLeftChannels(float channels[])
 {
     DJIMotorTuningSnapshot motor;
 
-    if (!Shoot_GetMotorTuningSnapshot(SHOOT_MOTOR_FRICTION_LEFT, &motor)) {
+    if (!Deliver_GetMotorTuningSnapshot(DELIVER_MOTOR_FRICTION_LEFT, &motor)) {
         return 0U;
     }
     return GetDjiSpeedMotorChannels(&motor, MOTOR_SPEED_RAD_PER_SEC, channels);
@@ -258,7 +292,7 @@ uint16_t TuningTelemetry_GetFrictionRightChannels(float channels[])
 {
     DJIMotorTuningSnapshot motor;
 
-    if (!Shoot_GetMotorTuningSnapshot(SHOOT_MOTOR_FRICTION_RIGHT, &motor)) {
+    if (!Deliver_GetMotorTuningSnapshot(DELIVER_MOTOR_FRICTION_RIGHT, &motor)) {
         return 0U;
     }
     return GetDjiSpeedMotorChannels(&motor, MOTOR_SPEED_RAD_PER_SEC, channels);
@@ -266,28 +300,28 @@ uint16_t TuningTelemetry_GetFrictionRightChannels(float channels[])
 
 uint16_t TuningTelemetry_GetShootStateChannels(float channels[])
 {
-    ShootTuningSnapshot shoot;
+    ShootTuningSnapshot deliver;
     uint16_t index = 0U;
 
-    if (channels == NULL || !Shoot_GetTuningSnapshot(&shoot)) {
+    if (channels == NULL || !Deliver_GetTuningSnapshot(&deliver)) {
         return 0U;
     }
 
     channels[index++] = (float)RmTime_NowMs();
-    channels[index++] = (float)shoot.input_fire_mode;
-    channels[index++] = (float)shoot.fire_trigger_down;
-    channels[index++] = (float)shoot.fire_trigger_pressed;
-    channels[index++] = (float)shoot.single_trigger_consumed;
-    channels[index++] = (float)shoot.single_trigger_activation_count;
-    channels[index++] = (float)shoot.shoot_state;
-    channels[index++] = (float)shoot.friction_ready;
-    channels[index++] = (float)shoot.single_active;
-    channels[index++] = (float)shoot.pending_shots;
-    channels[index++] = (float)shoot.single_start_count;
-    channels[index++] = (float)shoot.single_timeout_count;
-    channels[index++] = (float)shoot.loader_jam_state;
-    channels[index++] = (float)shoot.loader_jam_retry_count;
-    channels[index++] = (float)shoot.loader_jam_fault_count;
+    channels[index++] = (float)deliver.input_deliver_mode;
+    channels[index++] = (float)deliver.deliver_trigger_down;
+    channels[index++] = (float)deliver.deliver_trigger_pressed;
+    channels[index++] = (float)deliver.single_trigger_consumed;
+    channels[index++] = (float)deliver.single_trigger_activation_count;
+    channels[index++] = (float)deliver.deliver_state;
+    channels[index++] = (float)deliver.friction_ready;
+    channels[index++] = (float)deliver.single_active;
+    channels[index++] = (float)deliver.pending_deliveries;
+    channels[index++] = (float)deliver.single_start_count;
+    channels[index++] = (float)deliver.single_timeout_count;
+    channels[index++] = (float)deliver.loader_jam_state;
+    channels[index++] = (float)deliver.loader_jam_retry_count;
+    channels[index++] = (float)deliver.loader_jam_fault_count;
     return index;
 }
 
@@ -423,26 +457,11 @@ static bool ParseThreeFloats(const char *line, const char *prefix, float out[3])
     return *cursor == '\0';
 }
 
-static void TuningTelemetry_ProcessCommands(void)
+static void TuningTelemetry_ProcessCommand(const char *line)
 {
-    char line[TUNING_CMD_LINE_MAX];
-    RmCriticalState state;
-    bool ready;
     float values[3];
     float pitch_trim;
     float yaw_trim;
-
-    state = RmCritical_Enter();
-    ready = tuning_cmd_ready != 0U;
-    if (ready) {
-        memcpy(line, (const void *)tuning_cmd_line, sizeof(line));
-        tuning_cmd_ready = 0U;
-    }
-    RmCritical_Exit(state);
-
-    if (!ready) {
-        return;
-    }
 
     if (ParseThreeFloats(line, "PA", values)) {
         (void)Gimbal_SetPitchAnglePid(values[0], values[1], values[2]);
@@ -462,6 +481,44 @@ static void TuningTelemetry_ProcessCommands(void)
     }
     if (ParseOneFloat(line, "VD", &values[0])) {
         (void)Gimbal_SetVisionLatencyMs(values[0]);
+        return;
+    }
+    if (ParseOneFloat(line, "VL", &values[0])) {
+        (void)Gimbal_SetVisionTargetLeadMs(values[0]);
+        return;
+    }
+    /* BC <enable> [speed_override_mps [drag_k_per_m]]: omitted values retain
+     * their runtime settings. Zero speed selects live referee/fallback speed. */
+    if (ParseThreeFloats(line, "BC", values)) {
+        if (Gimbal_FloatIsFinite(values[0])) {
+            (void)Gimbal_SetVisionBallisticComp(values[0] != 0.0f,
+                                               values[1], values[2]);
+        }
+        return;
+    }
+    if (ParseTwoFloats(line, "BC", values)) {
+        bool enabled = false;
+        float speed_override_mps = 0.0f;
+        float drag_k_per_m = 0.0f;
+        if (Gimbal_FloatIsFinite(values[0]) &&
+            Gimbal_GetVisionBallisticComp(&enabled, &speed_override_mps,
+                                          &drag_k_per_m)) {
+            (void)Gimbal_SetVisionBallisticComp(values[0] != 0.0f,
+                                               values[1], drag_k_per_m);
+        }
+        return;
+    }
+    if (ParseOneFloat(line, "BC", &values[0])) {
+        bool enabled = false;
+        float speed_override_mps = 0.0f;
+        float drag_k_per_m = 0.0f;
+        if (Gimbal_FloatIsFinite(values[0]) &&
+            Gimbal_GetVisionBallisticComp(&enabled, &speed_override_mps,
+                                          &drag_k_per_m)) {
+            (void)Gimbal_SetVisionBallisticComp(values[0] != 0.0f,
+                                               speed_override_mps,
+                                               drag_k_per_m);
+        }
         return;
     }
     if (ParseThreeFloats(line, "PF", values)) {
@@ -529,59 +586,102 @@ static void TuningTelemetry_ProcessCommands(void)
     }
 }
 
-static void TuningTelemetry_HandleRxByte(uint8_t byte)
+/* Count complete laps on this RX stream only. No parsing or UART RXNE IRQ. */
+static void TuningTelemetry_RxComplete(DMA_HandleTypeDef *dma)
 {
-    if (byte == '\n' || byte == '\r') {
-        if (tuning_rx_len > 0U) {
-            if (tuning_rx_overflowed == 0U) {
-                tuning_rx_line[tuning_rx_len] = '\0';
-                memcpy((void *)tuning_cmd_line, (const void *)tuning_rx_line,
-                       (size_t)tuning_rx_len + 1U);
-                tuning_cmd_ready = 1U;
-            }
-            tuning_rx_len = 0U;
-            tuning_rx_overflowed = 0U;
-        }
-    } else if (tuning_rx_len < (TUNING_CMD_LINE_MAX - 1U)) {
-        tuning_rx_line[tuning_rx_len++] = (char)byte;
-    } else {
-        tuning_rx_overflowed = 1U;
-    }
+    (void)dma;
+    tuning_rx_completed += TUNING_RX_DMA_SIZE;
+}
+
+static bool TuningTelemetry_RxActive(const UART_HandleTypeDef *uart)
+{
+    return uart->RxState == HAL_UART_STATE_BUSY_RX &&
+           (uart->Instance->CR3 & USART_CR3_DMAR) != 0U &&
+           (uart->hdmarx->Instance->CR & DMA_SxCR_EN) != 0U &&
+           uart->hdmarx->ErrorCode == HAL_DMA_ERROR_NONE &&
+           (uart->Instance->SR & (USART_SR_ORE | USART_SR_FE | USART_SR_NE)) == 0U;
 }
 
 /*
- * Poll the normal-mode RX DMA from the 20 ms task.  Using RXNE interrupts here
- * is unsafe on the bench: if the DAP UART TX is disconnected/low, the floating
- * RX pin fires RXNE continuously and starves the HAL time base, so the app
- * never reaches RobotTasks_Create().  DMA keeps the interrupt load at the
- * completion level and the task can always make progress.
+ * Keep RXNE interrupts off. When the DAP UART TX is disconnected or low, the floating
+ * RX pin delivers RXNE continuously and starves the HAL time base, so the app
+ * never reaches RobotTasks_Create().
  */
+static bool TuningTelemetry_StartRx(UART_HandleTypeDef *uart)
+{
+    DMA_HandleTypeDef *dma = uart->hdmarx;
+    if ((uart->RxState != HAL_UART_STATE_READY ||
+         (uart->Instance->CR3 & USART_CR3_DMAR) != 0U) &&
+        HAL_UART_AbortReceive(uart) != HAL_OK) {
+        return false;
+    }
+
+    /* Override the generated normal mode only for this dedicated RX stream.
+     * Direct mode keeps short lines visible in RAM when NDTR advances. */
+    dma->Init.Mode = DMA_CIRCULAR;
+    dma->Init.FIFOMode = DMA_FIFOMODE_DISABLE;
+    if (HAL_DMA_Init(dma) != HAL_OK) {
+        return false;
+    }
+
+    /* HAL briefly enables error interrupts even on a noisy, floating RX pin. */
+    RmCriticalState state = RmCritical_Enter();
+    tuning_rx_completed = 0U;
+    HAL_StatusTypeDef status = HAL_UART_Receive_DMA(uart, tuning_rx_dma,
+                                                    sizeof(tuning_rx_dma));
+    __HAL_UART_DISABLE_IT(uart, UART_IT_ERR);
+    if (status == HAL_OK) {
+        __HAL_DMA_DISABLE_IT(dma, DMA_IT_HT);
+        dma->XferCpltCallback = TuningTelemetry_RxComplete;
+    }
+    RmCritical_Exit(state);
+    return status == HAL_OK && TuningTelemetry_RxActive(uart);
+}
+
+static bool TuningTelemetry_RxPosition(DMA_HandleTypeDef *dma, uint32_t *position)
+{
+    uint32_t completed = tuning_rx_completed;
+    uint32_t remaining = __HAL_DMA_GET_COUNTER(dma);
+
+    /* Defer a sample straddling reload or a pending completion IRQ. */
+    if (remaining == 0U || remaining > TUNING_RX_DMA_SIZE ||
+        __HAL_DMA_GET_FLAG(dma, __HAL_DMA_GET_TC_FLAG_INDEX(dma)) != RESET ||
+        completed != tuning_rx_completed) {
+        return false;
+    }
+    *position = completed + TUNING_RX_DMA_SIZE - remaining;
+    return true;
+}
+
 static void TuningTelemetry_PollRx(UART_HandleTypeDef *uart)
 {
-    uint16_t remaining;
-    uint16_t received;
+    static uint8_t snapshot[TUNING_RX_DMA_SIZE];
+    uint32_t before, after;
 
-    if (uart->hdmarx == NULL) {
+    if (uart->hdmarx == NULL || uart->hdmarx->Instance == NULL) {
         return;
     }
-    remaining = (uint16_t)__HAL_DMA_GET_COUNTER(uart->hdmarx);
-    if (remaining > sizeof(tuning_rx_dma)) {
-        remaining = (uint16_t)sizeof(tuning_rx_dma);
+    if (!tuning_rx_started || !TuningTelemetry_RxActive(uart)) {
+        if (tuning_rx_started) {
+            /* A gap may split a line. Resynchronize at the next delimiter. */
+            tuning_rx = (TuningTelemetryRx){.discarding = true};
+        }
+        tuning_rx_started = TuningTelemetry_StartRx(uart);
+        return;
     }
-    received = (uint16_t)(sizeof(tuning_rx_dma) - remaining);
-    if (received < tuning_rx_last_pos) {
-        tuning_rx_last_pos = received;
+    if (!TuningTelemetry_RxPosition(uart->hdmarx, &before) ||
+        before == tuning_rx.consumed) {
+        return;
     }
-    while (tuning_rx_last_pos < received) {
-        TuningTelemetry_HandleRxByte(tuning_rx_dma[tuning_rx_last_pos++]);
-    }
-    if (remaining == 0U ||
-        (remaining < TUNING_CMD_LINE_MAX && tuning_rx_len == 0U)) {
-        (void)HAL_UART_AbortReceive(uart);
-        tuning_rx_last_pos = 0U;
-        (void)HAL_UART_Receive_DMA(uart, tuning_rx_dma,
-                                   sizeof(tuning_rx_dma));
-        __HAL_UART_DISABLE_IT(uart, UART_IT_ERR);
+
+    /* Keep the DMA running while commands execute in the telemetry task. */
+    __DMB();
+    memcpy(snapshot, tuning_rx_dma, sizeof(snapshot));
+    __DMB();
+    if (TuningTelemetry_RxPosition(uart->hdmarx, &after) &&
+        TuningTelemetry_RxActive(uart)) {
+        TuningTelemetry_RxDrain(&tuning_rx, snapshot, before, after,
+                                TuningTelemetry_ProcessCommand);
     }
 }
 
@@ -609,10 +709,7 @@ bool TuningTelemetry_Init(void)
      * HAL_UART_Init() here hangs on the bench because the DAP UART is already
      * attached to USART6; keep the generated handle as-is. */
 
-    tuning_rx_len = 0U;
-    tuning_rx_overflowed = 0U;
-    tuning_cmd_ready = 0U;
-    tuning_rx_last_pos = 0U;
+    tuning_rx = (TuningTelemetryRx){0};
     tuning_rx_started = false;
     tuning_initialized = true;
     return true;
@@ -640,20 +737,8 @@ void TuningTelemetry_Publish(uint32_t now_ms)
         return;
     }
 
-    /* Start RX DMA from the telemetry task, after the scheduler is stable.
-     * Keep UART error interrupts disabled: a disconnected/noisy RX wire must
-     * not starve the HAL tick or the motor-control tasks. */
-    if (!tuning_rx_started) {
-        if (uart->hdmarx != NULL &&
-            HAL_UART_Receive_DMA(uart, tuning_rx_dma,
-                                 sizeof(tuning_rx_dma)) == HAL_OK) {
-            tuning_rx_started = true;
-            __HAL_UART_DISABLE_IT(uart, UART_IT_ERR);
-        }
-    } else {
-        TuningTelemetry_PollRx(uart);
-        TuningTelemetry_ProcessCommands();
-    }
+    /* Defer RX startup until the scheduler is running, independent of TX. */
+    TuningTelemetry_PollRx(uart);
 
     if (uart->gState != HAL_UART_STATE_READY) {
         tuning_dropped_count++;
@@ -693,3 +778,4 @@ uint32_t TuningTelemetry_GetDroppedCount(void)
 {
     return tuning_dropped_count;
 }
+#endif /* TUNING_TELEMETRY_RX_ONLY */

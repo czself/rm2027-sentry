@@ -58,10 +58,10 @@ void NavCommand_Step(NavCommandState *state,
     output->nav_wz_rad_s = 0.0f;
 
     /*
-     * NAV 只叠加在 SB 中位(AUTO_AIM) 上。离开中位是操作者的明确重新选择，
+     * NAV 只叠加在 SB 中位(AUTO_ALIGN) 上。离开中位是操作者的明确重新选择，
      * 在这里清除退出锁存；回到中位后需重新满足入口条件才会接管。
      */
-    if (input->control_mode != ROBOT_CONTROL_AUTO_AIM) {
+    if (input->control_mode != ROBOT_CONTROL_AUTO_ALIGN) {
         state->engaged = 0U;
         state->locked_out = 0U;
         state->conditions_since_ms = 0U;

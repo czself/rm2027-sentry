@@ -2,7 +2,7 @@
 /**
  ******************************************************************************
  * @file           : main.c
- * @brief          : Wheel-leg all-in-one test (balance + gimbal + shooter)
+ * @brief          : Wheel-leg all-in-one test (balance + gimbal + delivery)
  ******************************************************************************
  */
 /* USER CODE END Header */
@@ -34,7 +34,7 @@
 #define MIT_SEND_INTERVAL_MS 2U
 #define ENABLE_INTERVAL_MS 100U
 #define TELEMETRY_INTERVAL_MS 50U
-#define SHOOTER_UPDATE_INTERVAL_MS 20U
+#define DELIVERY_UPDATE_INTERVAL_MS 20U
 
 #define IMU_REQUEST_INTERVAL_MS 20U
 #define IMU_TIMEOUT_MS 200U
@@ -112,7 +112,7 @@
 #define RC_FWD_MAX WHEEL_SPEED_MAX
 #define RC_YAW_MAX WHEEL_SPEED_MAX
 
-// ---------------- Shooter motors ----------------
+// ---------------- Delivery motors ----------------
 #define FRICTION_MOTOR_COUNT 2U
 static const uint8_t FRICTION_CAN_IDS[FRICTION_MOTOR_COUNT] = {1U, 2U}; // CAN2
 #define LOADER_CAN_ID 5U                                              // CAN1
@@ -128,14 +128,14 @@ static const uint8_t FRICTION_CAN_IDS[FRICTION_MOTOR_COUNT] = {1U, 2U}; // CAN2
 #define LOADER_ANGLE_MAX 36000.0f
 #define LOADER_ANGLE_MIN (-LOADER_ANGLE_MAX)
 
-// 拨弹使用 M2006：减速比按 1:13（与 wheelleg_shoot_test 一致，按实际机构调整）
+// 供料使用 M2006：减速比按 1:13（与 wheelleg_deliver_test 一致，按实际机构调整）
 #define LOADER_GEAR_RATIO 13.0f
 #define LOADER_OUTPUT_STEP_DEG 45.0f
 // Loader direction sign for both angle-step and continuous mode.
 #define LOADER_DIRECTION_SIGN (1.0f)
 #define LOADER_ANGLE_STEP_DEG (LOADER_DIRECTION_SIGN * LOADER_OUTPUT_STEP_DEG * LOADER_GEAR_RATIO)
 
-#define SHOOT_INTERVAL_MS 1000U
+#define DELIVER_INTERVAL_MS 1000U
 #define LOADER_CONTINUOUS_SPEED (LOADER_DIRECTION_SIGN * 15000.0f)
 
 // Loader PID (tune here)
@@ -203,7 +203,7 @@ static const uint8_t FRICTION_CAN_IDS[FRICTION_MOTOR_COUNT] = {1U, 2U}; // CAN2
 #define PITCH_RANGE_DOWN_DEG 35.0f
 #define PITCH_LIMIT_MARGIN_DEG 1.0f
 
-// Pitch gravity FF + release hold (copied from wheelleg_shoot_test defaults; tune on real gimbal)
+// Pitch gravity FF + release hold (copied from wheelleg_deliver_test defaults; tune on real gimbal)
 #define PITCH_FF_ENABLE 0
 #define PITCH_GRAVITY_FF_SIGN 1.0f
 #define PITCH_HOLD_KNOB_ON_THRESHOLD (-200)
@@ -293,14 +293,14 @@ static uint8_t joint_enable = 0;
 static uint32_t last_enable_tick = 0;
 
 static uint8_t friction_enabled = 0;
-static uint8_t fire_mode = 0; // 0: single, 1: double, 2: continuous
+static uint8_t deliver_mode = 0; // 0: single, 1: double, 2: continuous
 
-static uint8_t pending_shots = 0;
+static uint8_t pending_deliveries = 0;
 static uint8_t dial_active = 0;
 static uint8_t dial_last = 0;
 static uint8_t loader_initialized = 0;
 static float loader_target_angle = 0.0f;
-static uint32_t last_shot_tick = 0;
+static uint32_t last_delivery_tick = 0;
 static uint32_t last_step_tick = 0;
 static uint8_t loader_cont_initialized = 0;
 static float loader_cont_target_angle = 0.0f;
@@ -929,18 +929,18 @@ static void ProcessRemoteControl(void)
     if (et08_ctrl == NULL || !ET08_IsOnline()) {
         friction_enabled = 0;
         dial_active = 0;
-        pending_shots = 0;
+        pending_deliveries = 0;
         return;
     }
 
     const ET08_Ctrl_t *rc = et08_ctrl;
 
     friction_enabled = ET08_IsFrictionEnabled(rc);
-    fire_mode = ET08_MapFireModeSB(rc, fire_mode);
+    deliver_mode = ET08_MapFireModeSB(rc, deliver_mode);
 
     if (!friction_enabled) {
         dial_active = 0;
-        pending_shots = 0;
+        pending_deliveries = 0;
         return;
     }
 
@@ -954,28 +954,28 @@ static void ProcessRemoteControl(void)
     uint8_t dial_edge = (dial_active && !dial_last);
     dial_last = dial_active;
 
-    if (fire_mode == 2) {
-        pending_shots = 0;
+    if (deliver_mode == 2) {
+        pending_deliveries = 0;
         return;
     }
 
     if (!dial_active) {
-        pending_shots = 0;
+        pending_deliveries = 0;
         return;
     }
 
     if (dial_edge) {
-        pending_shots = (fire_mode == 0) ? 1 : 2;
-        last_shot_tick = HAL_GetTick();
-        last_step_tick = last_shot_tick - SHOOT_INTERVAL_MS;
+        pending_deliveries = (deliver_mode == 0) ? 1 : 2;
+        last_delivery_tick = HAL_GetTick();
+        last_step_tick = last_delivery_tick - DELIVER_INTERVAL_MS;
     }
 
-    if (pending_shots == 0) {
+    if (pending_deliveries == 0) {
         uint32_t now = HAL_GetTick();
-        if (now - last_shot_tick >= SHOOT_INTERVAL_MS) {
-            pending_shots = (fire_mode == 0) ? 1 : 2;
-            last_shot_tick = now;
-            last_step_tick = now - SHOOT_INTERVAL_MS;
+        if (now - last_delivery_tick >= DELIVER_INTERVAL_MS) {
+            pending_deliveries = (deliver_mode == 0) ? 1 : 2;
+            last_delivery_tick = now;
+            last_step_tick = now - DELIVER_INTERVAL_MS;
         }
     }
 }
@@ -1090,7 +1090,7 @@ static void UpdateLoaderControl(void)
         if (loader_motor != NULL) {
             DJIMotorStop(loader_motor);
         }
-        pending_shots = 0;
+        pending_deliveries = 0;
         loader_initialized = 0;
         loader_cont_initialized = 0;
         return;
@@ -1098,15 +1098,15 @@ static void UpdateLoaderControl(void)
 
     if (!dial_active) {
         DJIMotorStop(loader_motor);
-        pending_shots = 0;
+        pending_deliveries = 0;
         loader_initialized = 0;
         loader_cont_initialized = 0;
         return;
     }
 
     uint32_t now = HAL_GetTick();
-    if (fire_mode == 2) {
-        pending_shots = 0;
+    if (deliver_mode == 2) {
+        pending_deliveries = 0;
         loader_initialized = 0;
         loader_cont_initialized = 0;
         float speed_ref = ClampFloat(LOADER_CONTINUOUS_SPEED, LOADER_SPEED_MIN, LOADER_SPEED_MAX);
@@ -1121,24 +1121,24 @@ static void UpdateLoaderControl(void)
     if (!loader_initialized) {
         // Keep target aligned to current multi-turn angle to avoid large error after long-time rotation.
         loader_target_angle = loader_motor->measure.total_angle;
-        if (pending_shots > 0) {
-            last_step_tick = now - SHOOT_INTERVAL_MS;
+        if (pending_deliveries > 0) {
+            last_step_tick = now - DELIVER_INTERVAL_MS;
         } else {
             last_step_tick = now;
         }
         loader_initialized = 1;
     }
 
-    if (pending_shots > 0) {
+    if (pending_deliveries > 0) {
         uint32_t elapsed = now - last_step_tick;
-        if (elapsed >= SHOOT_INTERVAL_MS) {
-            uint32_t steps = elapsed / SHOOT_INTERVAL_MS;
-            if (steps > pending_shots) {
-                steps = pending_shots;
+        if (elapsed >= DELIVER_INTERVAL_MS) {
+            uint32_t steps = elapsed / DELIVER_INTERVAL_MS;
+            if (steps > pending_deliveries) {
+                steps = pending_deliveries;
             }
-            last_step_tick += steps * SHOOT_INTERVAL_MS;
+            last_step_tick += steps * DELIVER_INTERVAL_MS;
             loader_target_angle += LOADER_ANGLE_STEP_DEG * (float)steps;
-            pending_shots -= (uint8_t)steps;
+            pending_deliveries -= (uint8_t)steps;
         }
     } else {
         DJIMotorStop(loader_motor);
@@ -1278,7 +1278,7 @@ int main(void)
     uint32_t last_mit_tick = 0;
     uint32_t last_imu_req_tick = 0;
     uint32_t last_telemetry_tick = 0;
-    uint32_t last_shooter_tick = 0;
+    uint32_t last_delivery_tick = 0;
     uint8_t joint_enable_last = 0;
 
     while (1)
@@ -1328,9 +1328,9 @@ int main(void)
         }
         joint_enable_last = joint_enable;
 
-        if (now - last_shooter_tick >= SHOOTER_UPDATE_INTERVAL_MS)
+        if (now - last_delivery_tick >= DELIVERY_UPDATE_INTERVAL_MS)
         {
-            last_shooter_tick = now;
+            last_delivery_tick = now;
             ProcessRemoteControl();
             ProcessGimbalControl();
             UpdateFrictionControl();

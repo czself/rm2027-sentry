@@ -43,10 +43,10 @@ RMSerialDriver::RMSerialDriver(const rclcpp::NodeOptions & options)
 
   // Create Publisher
   latency_pub_ = this->create_publisher<std_msgs::msg::Float64>("/latency", 10);
-  marker_pub_ = this->create_publisher<visualization_msgs::msg::Marker>("/aiming_point", 10);
+  marker_pub_ = this->create_publisher<visualization_msgs::msg::Marker>("/aligning_point", 10);
 
   // Detect parameter client
-  detector_param_client_ = std::make_shared<rclcpp::AsyncParametersClient>(this, "armor_detector");
+  detector_param_client_ = std::make_shared<rclcpp::AsyncParametersClient>(this, "panel_detector");
 
   // Tracker reset service client
   reset_tracker_client_ = this->create_client<std_srvs::srv::Trigger>("/tracker/reset");
@@ -67,23 +67,23 @@ RMSerialDriver::RMSerialDriver(const rclcpp::NodeOptions & options)
   }
 
   /*
-   * 瞄准点可视化。_marker_pub_ 保留供后续下位机回传瞄准点时使用：
-   * RM2026 协议的遥测帧不携带瞄准点（弹道解算在下位机内部完成），
+   * 跟随点可视化。_marker_pub_ 保留供后续下位机回传跟随点时使用：
+   * RM2026 协议的遥测帧不携带跟随点（弹道解算在下位机内部完成），
    * 因此当前没有数据源，但可视化链路预留不动。
    */
-  aiming_point_.header.frame_id = "odom";
-  aiming_point_.ns = "aiming_point";
-  aiming_point_.type = visualization_msgs::msg::Marker::SPHERE;
-  aiming_point_.action = visualization_msgs::msg::Marker::ADD;
-  aiming_point_.scale.x = aiming_point_.scale.y = aiming_point_.scale.z = 0.12;
-  aiming_point_.color.r = 1.0;
-  aiming_point_.color.g = 1.0;
-  aiming_point_.color.b = 1.0;
-  aiming_point_.color.a = 1.0;
-  aiming_point_.lifetime = rclcpp::Duration::from_seconds(0.1);
+  aligning_point_.header.frame_id = "odom";
+  aligning_point_.ns = "aligning_point";
+  aligning_point_.type = visualization_msgs::msg::Marker::SPHERE;
+  aligning_point_.action = visualization_msgs::msg::Marker::ADD;
+  aligning_point_.scale.x = aligning_point_.scale.y = aligning_point_.scale.z = 0.12;
+  aligning_point_.color.r = 1.0;
+  aligning_point_.color.g = 1.0;
+  aligning_point_.color.b = 1.0;
+  aligning_point_.color.a = 1.0;
+  aligning_point_.lifetime = rclcpp::Duration::from_seconds(0.1);
 
   // Create Subscription
-  target_sub_ = this->create_subscription<auto_aim_interfaces::msg::Target>(
+  target_sub_ = this->create_subscription<auto_align_interfaces::msg::Target>(
     "/tracker/target", rclcpp::SensorDataQoS(),
     std::bind(&RMSerialDriver::sendData, this, std::placeholders::_1));
 
@@ -194,13 +194,13 @@ void RMSerialDriver::receiveData()
         have_received_packet_ = true;
 
         /*
-         * 敌方颜色由下位机下发，据此切换识别颜色。
+         * 目标颜色由下位机下发，据此切换识别颜色。
          * 注意区分"从未同步过"与"颜色确实变了"：这里用 flags 位域读取。
          */
-        const uint8_t enemy_color = packet.enemy_color();
-        if (!initial_set_param_ || enemy_color != previous_receive_color_) {
-          setParam(rclcpp::Parameter("detect_color", static_cast<int>(enemy_color)));
-          previous_receive_color_ = enemy_color;
+        const uint8_t rival_color = packet.rival_color();
+        if (!initial_set_param_ || rival_color != previous_receive_color_) {
+          setParam(rclcpp::Parameter("detect_color", static_cast<int>(rival_color)));
+          previous_receive_color_ = rival_color;
         }
 
         if (packet.reset_tracker()) {
@@ -223,13 +223,13 @@ void RMSerialDriver::receiveData()
         t.transform.rotation = tf2::toMsg(q);
         tf_broadcaster_->sendTransform(t);
 
-        // 自瞄未开启时下位机不会采纳目标，此处仅供日志诊断。
-        if (!packet.auto_aim_enable() && auto_aim_was_enabled_) {
-          RCLCPP_INFO(get_logger(), "Auto-aim disabled by lower machine");
-        } else if (packet.auto_aim_enable() && !auto_aim_was_enabled_) {
-          RCLCPP_INFO(get_logger(), "Auto-aim enabled by lower machine");
+        // 自动跟随未开启时下位机不会采纳目标，此处仅供日志诊断。
+        if (!packet.auto_align_enable() && auto_align_was_enabled_) {
+          RCLCPP_INFO(get_logger(), "Auto-align disabled by lower machine");
+        } else if (packet.auto_align_enable() && !auto_align_was_enabled_) {
+          RCLCPP_INFO(get_logger(), "Auto-align enabled by lower machine");
         }
-        auto_aim_was_enabled_ = packet.auto_aim_enable();
+        auto_align_was_enabled_ = packet.auto_align_enable();
 
       } else {
         /*
@@ -251,7 +251,7 @@ void RMSerialDriver::receiveData()
   }
 }
 
-void RMSerialDriver::sendData(const auto_aim_interfaces::msg::Target::SharedPtr msg)
+void RMSerialDriver::sendData(const auto_align_interfaces::msg::Target::SharedPtr msg)
 {
   const static std::map<std::string, uint8_t> id_unit8_map{
     {"", 0},  {"outpost", 0}, {"1", 1}, {"2", 2}, {"3", 3},
@@ -261,7 +261,7 @@ void RMSerialDriver::sendData(const auto_aim_interfaces::msg::Target::SharedPtr 
     SendPacket packet;
     packet.set_tracking(msg->tracking);
     packet.set_id(id_unit8_map.at(msg->id));
-    packet.set_armors_num(msg->armors_num);
+    packet.set_panels_num(msg->panels_num);
     packet.seq = send_seq_++;
     packet.x = msg->position.x;
     packet.y = msg->position.y;
@@ -285,9 +285,9 @@ void RMSerialDriver::sendData(const auto_aim_interfaces::msg::Target::SharedPtr 
 
     // 每帧都打会很吵（相机帧率 60~120 Hz），这里降为调试级。
     RCLCPP_DEBUG(
-      get_logger(), "[Send] seq=%u tracking=%d id=%u armors=%u", packet.seq,
+      get_logger(), "[Send] seq=%u tracking=%d id=%u panels=%u", packet.seq,
       static_cast<int>(packet.tracking()), static_cast<unsigned>(packet.id()),
-      static_cast<unsigned>(packet.armors_num()));
+      static_cast<unsigned>(packet.panels_num()));
 
     std_msgs::msg::Float64 latency;
     latency.data = (this->now() - msg->header.stamp).seconds() * 1000.0;

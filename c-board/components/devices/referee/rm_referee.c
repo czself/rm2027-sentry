@@ -91,11 +91,11 @@ static void JudgeReadData(uint8_t *buff)
 				case ID_robot_hurt: // 0x0206
 					memcpy(&referee_info.RobotHurt, (buff + DATA_Offset), LEN_robot_hurt);
 					break;
-				case ID_shoot_data: // 0x0207
-					memcpy(&referee_info.ShootData, (buff + DATA_Offset), LEN_shoot_data);
+				case ID_deliver_data: // 0x0207
+					memcpy(&referee_info.ShootData, (buff + DATA_Offset), LEN_deliver_data);
 					break;
-				case ID_projectile_allowance: // 0x0208
-					memcpy(&referee_info.ProjectileAllowance, (buff + DATA_Offset), LEN_projectile_allowance);
+				case ID_pellet_allowance: // 0x0208
+					memcpy(&referee_info.PelletAllowance, (buff + DATA_Offset), LEN_pellet_allowance);
 					break;
 				case ID_rfid_status: // 0x0209
 					memcpy(&referee_info.RfidStatus, (buff + DATA_Offset), LEN_rfid_status);

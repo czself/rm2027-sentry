@@ -21,6 +21,7 @@
 #include "gimbal_axis_state.h"
 #include "gimbal_limits.h"
 #include "gimbal_units.h"
+#include "gimbal_lead.h"
 #include "robot_types.h"
 #include "rm_critical.h"
 #include "rm_time.h"
@@ -31,8 +32,8 @@
 #include "sentinel_config.h"
 #include "sentinel_target_policy.h"
 #include "sentinel_referee.h"
-#include "sentinel_fire_auth.h"
-#include "shoot.h"
+#include "sentinel_deliver_auth.h"
+#include "deliver.h"
 #endif
 
 static DJIMotorInstance *motor_yaw = NULL;
@@ -48,7 +49,7 @@ static float yaw_speed_ref_last = 0.0f;
 static float pitch_speed_ref_last = 0.0f;
 static float yaw_hold_ref = 0.0f;
 static float pitch_hold_ref = 0.0f;
-/* Bench-only camera-optical-axis aim trim (degrees). */
+/* Bench-only camera-optical-axis align trim (degrees). */
 static float vision_pitch_trim_deg = 0.0f;
 static float vision_yaw_trim_deg = 0.0f;
 /* Bench-only absolute pitch reference (PG command, IMU deg). */
@@ -67,8 +68,8 @@ static float pitch_gravity_horizontal_deg = PITCH_GRAVITY_HORIZONTAL_DEG;
 static uint32_t pitch_target_last_update_ms = 0U;
 
 /*
- * 自瞄接管：视觉在线且 TRACKING=1 时，角度目标改由视觉下发。
- * 链路本身做自瞄开关门控（VISION_ENABLE=0 时 RmVisionLink_IsOnline()
+ * 自动跟随接管：视觉在线且 TRACKING=1 时，角度目标改由视觉下发。
+ * 链路本身做自动跟随开关门控（VISION_ENABLE=0 时 RmVisionLink_IsOnline()
  * 恒为 false），因此这里再并联一个编译期判断，关闭视觉时整段逻辑
  * 不参与优化，也不影响现有手动路径。
  */
@@ -82,13 +83,50 @@ static uint8_t vision_owner_last = 0U;
  * 视觉角度参考锁存：目标 (x, y) 是相对“收到该帧时”云台指向的方位，
  * 控制周期通常快于视觉帧率，同一帧会被重复传入。若每周期都用当前
  * IMU 角重算绝对参考，就会把同一个相对方位反复加到已经转动的姿态上，
- * 越追越过。因此只在 seq 变化（新帧）时锁存一次绝对参考。
+ * 越追越过。因此新帧锁存绝对参考，参数变更可重解该帧，但不重复采样速度。
  */
 static uint16_t vision_abs_ref_seq = 0U;
 static bool vision_abs_ref_valid = false;
 static float vision_abs_yaw_ref_deg = 0.0f;
 static float vision_abs_pitch_ref_deg = 0.0f;
 static float vision_latency_comp_ms = (float)VISION_LATENCY_COMP_MS;
+/* Access this runtime tuple only while holding RmCritical. */
+static bool vision_ballistic_comp_enable = (VISION_BALLISTIC_COMP_ENABLE != 0U);
+static float vision_ballistic_speed_override_mps = 0.0f;
+static float vision_ballistic_drag_k = VISION_BALLISTIC_AIR_DRAG_K;
+static float vision_target_lead_ms = (float)VISION_TARGET_LEAD_MS;
+/* All reference-changing commands share one revision. */
+static uint32_t vision_ref_config_version = 0U;
+static const GimbalTargetLeadConfig vision_lead_config = {
+    .min_dt_ms = 5U, .max_dt_ms = 120U, .max_jump_deg = 6.0f,
+    .vel_lpf_alpha = 0.30f, .vel_deadband_deg_s = 2.5f,
+    .max_vel_yaw_deg_s = 150.0f, .max_vel_pitch_deg_s = 90.0f,
+    .max_lead_yaw_deg = 8.0f, .max_lead_pitch_deg = 5.0f,
+    .max_extrap_s = 0.050f,
+};
+static GimbalTargetLeadState vision_lead_state;
+static uint8_t vision_lead_last_target_id = RM_VISION_TARGET_COUNT;
+static bool vision_lead_have_seq = false;
+static uint16_t vision_lead_sample_seq = 0U;
+static uint32_t vision_frame_received_ms = 0U;
+static float vision_frame_base_yaw_deg = 0.0f;
+static float vision_frame_base_pitch_deg = 0.0f;
+static uint32_t vision_abs_ref_ms = 0U;
+static bool vision_fast_yaw_active = false;
+static bool vision_fast_pitch_active = false;
+static uint32_t vision_fast_last_ms = 0U;
+
+/* Caller holds RmCritical; a command-only re-solve deliberately does NOT reset
+ * the estimator or sequence history. */
+static void ResetVisionLead(void)
+{
+    GimbalTargetLead_Reset(&vision_lead_state);
+    vision_lead_have_seq = false;
+    vision_lead_last_target_id = RM_VISION_TARGET_COUNT;
+    vision_abs_ref_valid = false;
+    vision_fast_yaw_active = false;
+    vision_fast_pitch_active = false;
+}
 #endif
 
 /* 200 Hz (5 ms) IMU attitude history buffer (32 samples = 160 ms depth) for
@@ -107,9 +145,9 @@ static uint32_t imu_history_count = 0U;
 #if ROBOT_PROFILE_SENTINEL
 static SentinelTargetPolicyState sentinel_policy_state;
 static const SentinelTargetPolicyConfig sentinel_policy_config = {
-    .enemy_only        = (SENTINEL_TARGET_POLICY == SENTINEL_TARGET_POLICY_ENEMY_ONLY),
-    .min_armors_num    = SENTINEL_TARGET_MIN_ARMORS_NUM,
-    .max_armors_num    = SENTINEL_TARGET_MAX_ARMORS_NUM,
+    .rival_only        = (SENTINEL_TARGET_POLICY == SENTINEL_TARGET_POLICY_RIVAL_ONLY),
+    .min_panels_num    = SENTINEL_TARGET_MIN_PANELS_NUM,
+    .max_panels_num    = SENTINEL_TARGET_MAX_PANELS_NUM,
     .min_distance_m    = SENTINEL_TARGET_MIN_DISTANCE_M,
     .max_distance_m    = SENTINEL_TARGET_MAX_DISTANCE_M,
     .switch_lock_frames = SENTINEL_TARGET_SWITCH_LOCK_FRAMES,
@@ -118,9 +156,9 @@ static const SentinelTargetPolicyConfig sentinel_policy_config = {
 static bool sentinel_hold_active = false;
 static bool sentinel_referee_online = false;
 static uint8_t sentinel_referee_color = 0U;  /* 0=红 1=蓝 */
-static float sentinel_bullet_speed_mps = SENTINEL_FALLBACK_BULLET_SPEED_MPS;
-static SentinelFireAuthState sentinel_fire_auth_state;
-static const SentinelFireAuthConfig sentinel_fire_auth_config = {
+static float sentinel_pellet_speed_mps = SENTINEL_FALLBACK_PELLET_SPEED_MPS;
+static SentinelFireAuthState sentinel_deliver_auth_state;
+static const SentinelFireAuthConfig sentinel_deliver_auth_config = {
     .gimbal_yaw_error_deg   = SENTINEL_FA_GIMBAL_YAW_ERROR_DEG,
     .gimbal_pitch_error_deg  = SENTINEL_FA_GIMBAL_PITCH_ERROR_DEG,
     .target_stale_ms         = SENTINEL_FA_TARGET_STALE_MS,
@@ -427,11 +465,14 @@ static void UpdateYawBaseRateFeedforward(bool imu_available,
             yaw_base_rate_estimate_rad_s * YAW_BASE_RATE_FF_LPF +
             raw_base_rate_rad_s * (1.0f - YAW_BASE_RATE_FF_LPF);
     }
+    /* Reserve the full PID budget before allocating feedforward headroom:
+     * sentinel 22000 + 8000 <= 30000; infantry retains 15000 + 10000. */
     yaw_current_ff = Gimbal_BaseRateCurrentFeedforward(
         yaw_base_rate_estimate_rad_s,
         YAW_BASE_RATE_CURRENT_FF_K,
         YAW_BASE_RATE_FF_DEADBAND_RAD_S,
-        YAW_BASE_RATE_CURRENT_FF_MAX);
+        fminf(YAW_BASE_RATE_CURRENT_FF_MAX,
+              GM6020_COMMAND_LIMIT - YAW_SPEED_MAX_OUT));
 }
 
 static float GetPitchSpeedFeedback(void)
@@ -458,7 +499,7 @@ bool Gimbal_Init(void)
 
 #if ROBOT_PROFILE_SENTINEL
     SentinelTargetPolicy_Init(&sentinel_policy_state);
-    SentinelFireAuth_Init(&sentinel_fire_auth_state);
+    SentinelFireAuth_Init(&sentinel_deliver_auth_state);
     sentinel_hold_active = false;
 #endif
 
@@ -483,14 +524,16 @@ bool Gimbal_Init(void)
         !Gimbal_FloatIsFinite(PITCH_FF_LPF) || PITCH_FF_LPF < 0.0f ||
         PITCH_FF_LPF >= 1.0f ||
         PITCH_MOTOR_OUTPUT_REVERSED > 1U ||
-        (YAW_SPEED_MAX_OUT + YAW_BASE_RATE_CURRENT_FF_MAX) >
-            GM6020_COMMAND_LIMIT ||
+        !Gimbal_FloatIsFinite(YAW_SPEED_MAX_OUT) ||
+        YAW_SPEED_MAX_OUT < 0.0f || YAW_SPEED_MAX_OUT > GM6020_COMMAND_LIMIT ||
         (PITCH_SPEED_MAX_OUT + PITCH_GRAVITY_FF_MAX) >
             GM6020_COMMAND_LIMIT) {
         MDBG_GMB("invalid gimbal control config");
         return false;
     }
 
+    INS_SetMountAnglesDeg(INS_MOUNT_YAW_DEG, INS_MOUNT_PITCH_DEG,
+                          INS_MOUNT_ROLL_DEG);
     gimbal_imu_initialized =
         (INS_InitWithTimeout(ROBOT_IMU_INIT_TIMEOUT_MS) != NULL) ? 1U : 0U;
     motor_yaw_imu_angle_fdb = 0.0f;
@@ -603,7 +646,12 @@ bool Gimbal_Init(void)
     vision_held = 0U;
     vision_owner_last = 0U;
 #if VISION_ENABLE
-    vision_abs_ref_valid = false;
+    {
+        RmCriticalState ref_state = RmCritical_Enter();
+        ResetVisionLead();
+        vision_ref_config_version++;
+        RmCritical_Exit(ref_state);
+    }
 #endif
     if (motor_yaw != NULL) {
         bool imu_available = ReadAttitude(&attitude);
@@ -639,6 +687,48 @@ bool Gimbal_Init(void)
            (motor_pitch != NULL);
 }
 
+#if VISION_ENABLE && VISION_LEAD_EXTRAP_ENABLE
+/* Refine the absolute target every 5 ms without publishing a fresh command:
+ * the 20 ms control task remains the sole owner of the command lease. */
+static void RefineVisionMotorReferences(uint32_t now_ms, const attitude_t *attitude)
+{
+    RmCriticalState state = RmCritical_Enter();
+    if (!vision_abs_ref_valid || vision_target_lead_ms <= 0.0f ||
+        gimbal_enabled == 0U || (!vision_fast_yaw_active && !vision_fast_pitch_active)) {
+        RmCritical_Exit(state);
+        return;
+    }
+
+    float age_s = fminf((float)(uint32_t)(now_ms - vision_abs_ref_ms) * 0.001f,
+                        vision_lead_config.max_extrap_s);
+    float yaw_extrap, pitch_extrap;
+    GimbalTargetLead_ComputeOffsetDeg(&vision_lead_state, &vision_lead_config,
+                                      age_s, &yaw_extrap, &pitch_extrap);
+    float dt_s = fminf((float)(uint32_t)(now_ms - vision_fast_last_ms) * 0.001f,
+                       (float)MAIN_LOOP_PERIOD_MS * 0.001f);
+    vision_fast_last_ms = now_ms;
+    DJIMotorCommand command;
+    if (vision_fast_yaw_active && !bench_yaw_ref_valid &&
+        DJIMotorGetCommand(motor_yaw, &command)) {
+        float target = vision_abs_yaw_ref_deg + yaw_extrap;
+        float reference = Gimbal_AdvanceAngleRefDeg(command.reference,
+            target - command.reference,
+            fminf(VISION_MAX_RATE_DEG_S, GIMBAL_YAW_MAX_SPEED_DEG_S) * dt_s);
+        (void)DJIMotorRefineAngleReference(motor_yaw, reference);
+    }
+    if (vision_fast_pitch_active && !bench_pitch_ref_valid &&
+        DJIMotorGetCommand(motor_pitch, &command)) {
+        float target = vision_abs_pitch_ref_deg + pitch_extrap;
+        float reference = GimbalPitchLimit_ClampAngleReference(
+            Gimbal_AdvanceAngleRefDeg(command.reference, target - command.reference,
+                fminf(VISION_MAX_RATE_PITCH_DEG_S, GIMBAL_PITCH_MAX_SPEED_DEG_S) * dt_s),
+            true, attitude->Pitch, &pitch_limit_config);
+        (void)DJIMotorRefineAngleReference(motor_pitch, reference);
+    }
+    RmCritical_Exit(state);
+}
+#endif
+
 void Gimbal_MotorStep(void)
 {
     attitude_t attitude;
@@ -668,6 +758,9 @@ void Gimbal_MotorStep(void)
             imu_history_count++;
         }
         RmCritical_Exit(state);
+#if VISION_ENABLE && VISION_LEAD_EXTRAP_ENABLE
+        RefineVisionMotorReferences(now_ms, &attitude);
+#endif
     }
 }
 
@@ -740,8 +833,27 @@ static bool LookupImuAttitudeAt(uint32_t target_ms,
 #endif
 
 #if VISION_ENABLE
+#if ROBOT_PROFILE_SENTINEL
+/* Ballistic speed must be refreshed at reference capture, independently of
+ * the diagnostic log interval. Zero/unavailable referee speeds use fallback. */
+static void RefreshSentinelReferee(uint32_t now_ms)
+{
+    RefereeCombatSnapshot combat;
+
+    sentinel_referee_online = SentinelReferee_GetCombatSnapshot(&combat, now_ms);
+    sentinel_pellet_speed_mps = SENTINEL_FALLBACK_PELLET_SPEED_MPS;
+    if (sentinel_referee_online) {
+        sentinel_referee_color = combat.rival_color;
+        if (Gimbal_FloatIsFinite(combat.pellet_speed_mps) &&
+            combat.pellet_speed_mps >= 5.0f && combat.pellet_speed_mps <= 100.0f) {
+            sentinel_pellet_speed_mps = combat.pellet_speed_mps;
+        }
+    }
+}
+#endif
+
 /*
- * 自瞄状态打印，用来回答实板联调时唯一真正要紧的问题：
+ * 自动跟随状态打印，用来回答实板联调时唯一真正要紧的问题：
  * "为什么没接管"。计数按**每秒增量**打印而不是累计值——累计值要靠人工
  * 做差才知道当前还在不在收帧，而这恰恰是最常需要看的一条。
  * 各字段的含义（均为最近一个统计周期内的增量）：
@@ -749,7 +861,7 @@ static bool LookupImuAttitudeAt(uint32_t target_ms,
  *   crc/fmt > 0       → 收到了但帧不同步：协议版本或长度字段不一致
  *   tgt > 0 但 idle   → 目标帧正常，是 TRACKING=0 或云台不在角度保持态
  *   rej > 0           → 目标被判为非有限值（NaN/Inf），算法侧发散了
- * 非自瞄模式下不打印，但基线仍跟随更新，避免刚切进自瞄时把历史计数
+ * 非自动跟随模式下不打印，但基线仍跟随更新，避免刚切进自动跟随时把历史计数
  * 当成"这一秒收到的帧"打出来。
  */
 static void LogVisionStatus(uint32_t now_ms, bool target_ready,
@@ -774,18 +886,8 @@ static void LogVisionStatus(uint32_t now_ms, bool target_ready,
 
         last_log_ms = now_ms;
 #if ROBOT_PROFILE_SENTINEL
-        {
-            RefereeCombatSnapshot combat;
-            if (SentinelReferee_GetCombatSnapshot(&combat, now_ms)) {
-                sentinel_referee_online = true;
-                sentinel_referee_color = combat.enemy_color;
-                sentinel_bullet_speed_mps = combat.bullet_speed_mps;
-            } else {
-                sentinel_referee_online = false;
-                sentinel_bullet_speed_mps = SENTINEL_FALLBACK_BULLET_SPEED_MPS;
-            }
-        }
-        MDBG_GMB("aim %s online=%u rx=%u crc=%u fmt=%u tgt=%u rej=%u id=%u n=%u sto=%s"
+        RefreshSentinelReferee(now_ms);
+        MDBG_GMB("align %s online=%u rx=%u crc=%u fmt=%u tgt=%u rej=%u id=%u n=%u sto=%s"
                  " ref=%c bs=%.0f ye=%.1f pe=%.1f fa=%s far=%s",
                  target_ready ? "ACTIVE" : "idle",
                  RmVisionLink_IsOnline() ? 1U : 0U,
@@ -795,20 +897,20 @@ static void LogVisionStatus(uint32_t now_ms, bool target_ready,
                  (unsigned)(stats.target_frames - last.target_frames),
                  (unsigned)(reject_now - reject_last),
                  (unsigned)stats.last_target_id,
-                 (unsigned)stats.last_armors_num,
+                 (unsigned)stats.last_panels_num,
                  SentinelTargetPolicy_RejectString(
                      sentinel_policy_state.last_reject_reason),
                  sentinel_referee_online ? (
                      sentinel_referee_color ? 'B' : 'R') : '-',
-                 (double)sentinel_bullet_speed_mps,
+                 (double)sentinel_pellet_speed_mps,
                  (double)yaw_err_deg,
                  (double)pitch_err_deg,
                  SentinelFireAuth_StateString(
-                     sentinel_fire_auth_state.state),
+                     sentinel_deliver_auth_state.state),
                  SentinelFireAuth_RejectString(
-                     sentinel_fire_auth_state.reject_reason));
+                     sentinel_deliver_auth_state.reject_reason));
 #else
-        MDBG_GMB("aim %s online=%u rx=%u crc=%u fmt=%u tgt=%u rej=%u id=%u n=%u"
+        MDBG_GMB("align %s online=%u rx=%u crc=%u fmt=%u tgt=%u rej=%u id=%u n=%u"
                  " ye=%.1f pe=%.1f",
                  target_ready ? "ACTIVE" : "idle",
                  RmVisionLink_IsOnline() ? 1U : 0U,
@@ -818,7 +920,7 @@ static void LogVisionStatus(uint32_t now_ms, bool target_ready,
                  (unsigned)(stats.target_frames - last.target_frames),
                  (unsigned)(reject_now - reject_last),
                  (unsigned)stats.last_target_id,
-                 (unsigned)stats.last_armors_num,
+                 (unsigned)stats.last_panels_num,
                  (double)yaw_err_deg,
                  (double)pitch_err_deg);
 #endif
@@ -845,6 +947,10 @@ void Gimbal_Update(Input_Data_t *input)
     attitude_t attitude = {0};
     bool imu_available;
     Gimbal_Cmd_t cmd = {0};
+#if VISION_ENABLE
+    float yaw_vision_dt_s = (float)MAIN_LOOP_PERIOD_MS * 0.001f;
+    float pitch_vision_dt_s = (float)MAIN_LOOP_PERIOD_MS * 0.001f;
+#endif
 
     if (input == NULL || !input->online || input->emergency_stop) {
         MDBG_GMB("stop by input offline/estop");
@@ -879,6 +985,28 @@ void Gimbal_Update(Input_Data_t *input)
         RequestPitchPidReset(DJI_MOTOR_PID_RESET_ALL);
     }
 
+#if VISION_ENABLE && VISION_LEAD_EXTRAP_ENABLE
+    /* Adopt the 5 ms refined references once, then let this control step own
+     * publication. This prevents either double extrapolation or a 20 ms rewind. */
+    {
+        RmCriticalState ref_state = RmCritical_Enter();
+        DJIMotorCommand command;
+        float elapsed_s = fminf((float)(uint32_t)(now_ms - vision_fast_last_ms) * 0.001f,
+                               (float)MAIN_LOOP_PERIOD_MS * 0.001f);
+        if (vision_fast_yaw_active && DJIMotorGetCommand(motor_yaw, &command)) {
+            yaw_hold_ref = command.reference;
+            yaw_vision_dt_s = elapsed_s;
+        }
+        if (vision_fast_pitch_active && DJIMotorGetCommand(motor_pitch, &command)) {
+            pitch_hold_ref = command.reference;
+            pitch_vision_dt_s = elapsed_s;
+        }
+        vision_fast_yaw_active = false;
+        vision_fast_pitch_active = false;
+        RmCritical_Exit(ref_state);
+    }
+#endif
+
     current_mode = input->control_mode;
     if (current_mode != last_mode_logged) {
         if (RobotControl_IsSpin(current_mode) ||
@@ -902,7 +1030,7 @@ void Gimbal_Update(Input_Data_t *input)
     }
     UpdateYawControlMode(input, now_ms, imu_available, &attitude);
 
-    /* 自瞄接管只在角度保持态发生：速度态仍由操作手主导（见 §1.2）。 */
+    /* 自动跟随接管只在角度保持态发生：速度态仍由操作手主导（见 §1.2）。 */
     vision_held = 0U;
 #if VISION_ENABLE
     {
@@ -910,7 +1038,7 @@ void Gimbal_Update(Input_Data_t *input)
         bool target_ready;
 
         /*
-         * RmVisionLink_HasTarget() 已包含全部安全门：链路在线、自瞄已开启、
+         * RmVisionLink_HasTarget() 已包含全部安全门：链路在线、自动跟随已开启、
          * TRACKING=1、浮点状态有限。这里只需再确认云台处于角度保持态。
          */
         target_ready = RobotControl_IsAutoAim(current_mode) &&
@@ -945,7 +1073,7 @@ void Gimbal_Update(Input_Data_t *input)
 
         if (target_ready) {
             /*
-             * 解算复用 gimbal_units.h 中已由主机测试覆盖的两个函数，
+             * 解算复用已由主机测试覆盖的纯 C 角度、弹道和速度前瞻辅助函数，
              * 避免同一套符号换算在 gimbal.c 里再抄一遍。
              * 退化输入（水平距离过小、非有限值）返回 NaN，此处据此放弃本帧。
              *
@@ -956,17 +1084,34 @@ void Gimbal_Update(Input_Data_t *input)
              * 周期通常快于视觉帧率，同一帧会被重复传入。若每个周期都用**当前**
              * IMU 角重算绝对参考，就会把同一个相对方位反复加到已经转动的
              * 姿态上，造成越追越过。因此只在 seq 变化（新帧）时锁存一次绝对
-             * 参考，之后各周期只朝这个固定参考按限速收敛。
+             * 参考，随后只叠加有界帧间外推，并按限速推进。
              */
-            if (!vision_abs_ref_valid || target.seq != vision_abs_ref_seq) {
+            uint8_t target_id = RmVisionTarget_GetTargetId(&target);
+            if (!vision_abs_ref_valid || target.seq != vision_abs_ref_seq ||
+                target_id != vision_lead_last_target_id) {
                 RmCriticalState delay_state = RmCritical_Enter();
                 float delay_ms = vision_latency_comp_ms;
+                float lead_ms = vision_target_lead_ms;
+                bool ballistic_enabled = vision_ballistic_comp_enable;
+                float ballistic_speed = vision_ballistic_speed_override_mps;
+                float ballistic_drag_k = vision_ballistic_drag_k;
+                uint32_t ref_version = vision_ref_config_version;
+                float pitch_trim = vision_pitch_trim_deg;
+                float yaw_trim = vision_yaw_trim_deg;
+                GimbalTargetLeadState lead_state = vision_lead_state;
+                bool new_frame = !vision_lead_have_seq ||
+                    target.seq != vision_lead_sample_seq ||
+                    target_id != vision_lead_last_target_id;
+                bool new_identity = target_id != vision_lead_last_target_id;
+                uint32_t frame_ms = new_frame ? now_ms : vision_frame_received_ms;
+                float frame_yaw = new_frame ? attitude.YawTotalAngle : vision_frame_base_yaw_deg;
+                float frame_pitch = new_frame ? attitude.Pitch : vision_frame_base_pitch_deg;
                 RmCritical_Exit(delay_state);
 
-                float base_yaw_deg = attitude.YawTotalAngle;
-                float base_pitch_deg = attitude.Pitch;
-                if (delay_ms > 0.0f) {
-                    uint32_t capture_ms = now_ms - (uint32_t)(delay_ms + 0.5f);
+                float base_yaw_deg = frame_yaw;
+                float base_pitch_deg = frame_pitch;
+                if (delay_ms > 0.0f || !new_frame) {
+                    uint32_t capture_ms = frame_ms - (uint32_t)(delay_ms + 0.5f);
                     float hist_yaw = base_yaw_deg;
                     float hist_pitch = base_pitch_deg;
                     if (LookupImuAttitudeAt(capture_ms, &hist_yaw,
@@ -976,40 +1121,103 @@ void Gimbal_Update(Input_Data_t *input)
                     }
                 }
 
-                float yaw_ref_deg = Gimbal_TargetYawReferenceDeg(
+                float raw_yaw_deg = Gimbal_TargetYawReferenceDeg(
                     base_yaw_deg, target.x, target.y);
                 float pitch_delta_deg = Gimbal_TargetPitchReferenceDeg(
                     target.x, target.y, target.z,
                     VISION_MIN_HORIZONTAL_DIST_M);
-                float pitch_ref_deg = base_pitch_deg + pitch_delta_deg;
+                float raw_pitch_deg = base_pitch_deg + pitch_delta_deg;
+                if (new_identity) {
+                    GimbalTargetLead_Reset(&lead_state);
+                }
+                /* BC/VL/VD/PT/YT re-solving the same source sequence must not
+                 * turn a parameter change or camera motion into target velocity. */
+                if (new_frame) {
+                    (void)GimbalTargetLead_Update(&lead_state, &vision_lead_config,
+                                                   now_ms, raw_yaw_deg, raw_pitch_deg);
+                }
+                float yaw_ref_deg = raw_yaw_deg;
+                float pitch_ref_deg = raw_pitch_deg;
+                float flight_time_s = 0.0f;
 
-                /* 视觉中心对准 trim：让相机光轴（红圈）落在装甲板中心。 */
-                yaw_ref_deg += vision_yaw_trim_deg;
-                pitch_ref_deg += vision_pitch_trim_deg;
+                if (ballistic_enabled) {
+                    if (ballistic_speed == 0.0f) {
+#if ROBOT_PROFILE_SENTINEL
+                        RefreshSentinelReferee(now_ms);
+                        ballistic_speed = sentinel_pellet_speed_mps;
+#else
+                        ballistic_speed = VISION_BALLISTIC_DEFAULT_SPEED_MPS;
+#endif
+                    }
+                    GimbalBallisticSolution solution = Gimbal_BallisticSolve(
+                        target.x, target.y, target.z, base_pitch_deg,
+                        ballistic_speed, ballistic_drag_k,
+                        VISION_BALLISTIC_MAX_COMP_DEG);
+                    pitch_ref_deg += solution.comp_deg;
+                    flight_time_s = solution.flight_time_s;
+                }
+
+                float yaw_lead, pitch_lead;
+                float total_lead_s = lead_ms > 0.0f
+                    ? lead_ms * 0.001f + flight_time_s : 0.0f;
+                GimbalTargetLead_ComputeOffsetDeg(&lead_state, &vision_lead_config,
+                                                  total_lead_s, &yaw_lead, &pitch_lead);
+                yaw_ref_deg += yaw_lead;
+                pitch_ref_deg += pitch_lead;
+
+                /* 视觉中心跟随 trim：让相机光轴（红圈）落在目标板中心。 */
+                yaw_ref_deg += yaw_trim;
+                pitch_ref_deg += pitch_trim;
 
                 if (Gimbal_FloatIsFinite(yaw_ref_deg) &&
                     Gimbal_FloatIsFinite(pitch_ref_deg)) {
-                    vision_abs_yaw_ref_deg = yaw_ref_deg;
-                    vision_abs_pitch_ref_deg = pitch_ref_deg;
-                    vision_abs_ref_seq = target.seq;
-                    vision_abs_ref_valid = true;
+                    RmCriticalState ref_state = RmCritical_Enter();
+                    /* A command received during the solve must not have its
+                     * invalidation overwritten by a reference using old values. */
+                    if (ref_version == vision_ref_config_version) {
+                        vision_lead_state = lead_state;
+                        vision_lead_last_target_id = target_id;
+                        vision_lead_have_seq = true;
+                        vision_lead_sample_seq = target.seq;
+                        vision_frame_received_ms = frame_ms;
+                        vision_frame_base_yaw_deg = frame_yaw;
+                        vision_frame_base_pitch_deg = frame_pitch;
+                        vision_abs_yaw_ref_deg = yaw_ref_deg;
+                        vision_abs_pitch_ref_deg = pitch_ref_deg;
+                        vision_abs_ref_seq = target.seq;
+                        vision_abs_ref_ms = now_ms;
+                        vision_abs_ref_valid = true;
+                    }
+                    RmCritical_Exit(ref_state);
                 }
             }
 
             if (vision_abs_ref_valid) {
-                float yaw_delta_deg = vision_abs_yaw_ref_deg - yaw_hold_ref;
-                float pitch_delta_deg = vision_abs_pitch_ref_deg -
-                                        pitch_hold_ref;
-                float control_period_s =
-                    (float)MAIN_LOOP_PERIOD_MS * 0.001f;
+                float yaw_aim_deg = vision_abs_yaw_ref_deg;
+                float pitch_aim_deg = vision_abs_pitch_ref_deg;
+#if VISION_LEAD_EXTRAP_ENABLE
+                RmCriticalState lead_guard = RmCritical_Enter();
+                if (vision_target_lead_ms > 0.0f) {
+                    float age_s = fminf((float)(uint32_t)(now_ms - vision_abs_ref_ms) * 0.001f,
+                                       vision_lead_config.max_extrap_s);
+                    float extrap_y, extrap_p;
+                    GimbalTargetLead_ComputeOffsetDeg(&vision_lead_state, &vision_lead_config,
+                                                      age_s, &extrap_y, &extrap_p);
+                    yaw_aim_deg += extrap_y;
+                    pitch_aim_deg += extrap_p;
+                }
+                RmCritical_Exit(lead_guard);
+#endif
+                float yaw_delta_deg = yaw_aim_deg - yaw_hold_ref;
+                float pitch_delta_deg = pitch_aim_deg - pitch_hold_ref;
                 float yaw_limit = VISION_MAX_RATE_DEG_S *
-                                  control_period_s;
+                                  yaw_vision_dt_s;
                 float pitch_limit = VISION_MAX_RATE_PITCH_DEG_S *
-                                    control_period_s;
+                                    pitch_vision_dt_s;
 
-                vision_yaw_error_deg = vision_abs_yaw_ref_deg -
+                vision_yaw_error_deg = yaw_aim_deg -
                                        attitude.YawTotalAngle;
-                vision_pitch_error_deg = vision_abs_pitch_ref_deg -
+                vision_pitch_error_deg = pitch_aim_deg -
                                          attitude.Pitch;
 
                 if (VISION_YAW_FOLLOW_ENABLE == 0U) {
@@ -1018,17 +1226,18 @@ void Gimbal_Update(Input_Data_t *input)
 
                 /*
                  * 单周期限幅：避免目标跳变或跟踪器重收敛时把角度参考甩到
-                 * 极限。按标称控制周期计算，任务延迟时步长偏小，只慢不猛。
+                 * 极限。采用本轴尚未使用的时间预算，5 ms 外推与 20 ms 控制
+                 * 交接时不重复推进；任务延迟时预算仍受标称控制周期限制。
                  */
                 if (yaw_limit > GIMBAL_YAW_MAX_SPEED_DEG_S *
-                                control_period_s) {
+                                yaw_vision_dt_s) {
                     yaw_limit = GIMBAL_YAW_MAX_SPEED_DEG_S *
-                                control_period_s;
+                                yaw_vision_dt_s;
                 }
                 if (pitch_limit > GIMBAL_PITCH_MAX_SPEED_DEG_S *
-                                  control_period_s) {
+                                  pitch_vision_dt_s) {
                     pitch_limit = GIMBAL_PITCH_MAX_SPEED_DEG_S *
-                                  control_period_s;
+                                  pitch_vision_dt_s;
                 }
 
                 /*
@@ -1049,11 +1258,16 @@ void Gimbal_Update(Input_Data_t *input)
         /*
          * 视觉接管结束后必须把角度参考对齐到当前姿态。否则 target_usable
          * 虽然已经清零，角度环仍会继续追上一帧视觉目标，无法真正降级到
-         * 当前角度保持。该边沿同时覆盖 TRACKING 清零、链路超时和离开自瞄。
+         * 当前角度保持。该边沿同时覆盖 TRACKING 清零、链路超时和离开自动跟随。
          *
          * 哨兵 HOLD：目标短暂丢失时保持角度引用，不做弹回。
          * 超时后策略层自动返回 REJECT，本周期才会执行弹回。
          */
+        if (vision_owner_last != 0U && vision_held == 0U) {
+            RmCriticalState lead_guard = RmCritical_Enter();
+            ResetVisionLead();
+            RmCritical_Exit(lead_guard);
+        }
         if (vision_owner_last != 0U && vision_held == 0U
 #if ROBOT_PROFILE_SENTINEL
             && !sentinel_hold_active
@@ -1082,62 +1296,62 @@ void Gimbal_Update(Input_Data_t *input)
 #if ROBOT_PROFILE_SENTINEL
         {
             /*
-             * 火控授权门控评估 —— 每控制周期运行，输入均来自本帧快照。
-             * 只做诊断（SENTINEL_AUTO_FIRE_ENABLED=0），不驱动拨弹。
+             * 投送控制授权门控评估 —— 每控制周期运行，输入均来自本帧快照。
+             * 只做诊断（SENTINEL_AUTO_DELIVER_ENABLED=0），不驱动供料。
              */
             SentinelFireAuthInput fa_input;
-            ShootTuningSnapshot shoot_snap;
+            ShootTuningSnapshot deliver_snap;
             float yaw_err_deg, pitch_err_deg;
 
             memset(&fa_input, 0, sizeof(fa_input));
             fa_input.now_ms       = now_ms;
             fa_input.emergency_stop   = (input->emergency_stop != 0U);
-            fa_input.motors_healthy   = Shoot_IsHealthy()
+            fa_input.motors_healthy   = Deliver_IsHealthy()
                                         && DJIMotorIsOnline(motor_yaw)
                                         && DJIMotorIsOnline(motor_pitch);
             fa_input.safety_armed     = true;
-            fa_input.auto_fire_switch = (SENTINEL_AUTO_FIRE_ENABLED != 0U);
+            fa_input.auto_deliver_switch = (SENTINEL_AUTO_DELIVER_ENABLED != 0U);
             fa_input.target_valid     = target_ready;
             fa_input.target_fresh     = true;
-            fa_input.target_fire_advice =
-                (target.flags & RM_VISION_TARGET_FLAG_FIRE_ADVICE) != 0U;
+            fa_input.target_deliver_advice =
+                (target.flags & RM_VISION_TARGET_FLAG_DELIVER_ADVICE) != 0U;
             fa_input.target_stable    =
                 !sentinel_hold_active
                 && (sentinel_policy_state.last_reject_reason
                     & SENTINEL_REJECT_SWITCH_LOCK) == 0U;
 
-            /* 瞄准误差：参考 vs IMU 朝向 */
+            /* 跟随误差：参考 vs IMU 朝向 */
             yaw_err_deg   = (float)(yaw_hold_ref - attitude.YawTotalAngle);
             pitch_err_deg = (float)(pitch_hold_ref - attitude.Pitch);
-            fa_input.gimbal_aimed =
+            fa_input.gimbal_aligned =
                 (fabsf(yaw_err_deg) <= SENTINEL_FA_GIMBAL_YAW_ERROR_DEG)
                 && (fabsf(pitch_err_deg) <= SENTINEL_FA_GIMBAL_PITCH_ERROR_DEG);
 
             {
                 RefereeCombatSnapshot combat;
                 if (SentinelReferee_GetCombatSnapshot(&combat, now_ms)) {
-                    fa_input.referee_allows = combat.allow_shoot;
+                    fa_input.referee_allows = combat.allow_deliver;
                     fa_input.heat_allows =
                         (combat.heat_limit > 0.0f)
                         ? (combat.heat_current / combat.heat_limit
                            < SENTINEL_HEAT_STOP_RATIO)
                         : true;
-                    fa_input.projectiles_allow =
-                        (combat.projectile_remaining > 0U);
+                    fa_input.pellets_allow =
+                        (combat.pellet_remaining > 0U);
                 } else {
                     fa_input.referee_allows    = true;
                     fa_input.heat_allows       = true;
-                    fa_input.projectiles_allow = true;
+                    fa_input.pellets_allow = true;
                 }
             }
 
-            if (Shoot_GetTuningSnapshot(&shoot_snap)) {
+            if (Deliver_GetTuningSnapshot(&deliver_snap)) {
                 fa_input.friction_ready =
-                    (shoot_snap.friction_ready != 0U);
+                    (deliver_snap.friction_ready != 0U);
             }
 
-            SentinelFireAuth_Evaluate(&sentinel_fire_auth_state,
-                                      &sentinel_fire_auth_config,
+            SentinelFireAuth_Evaluate(&sentinel_deliver_auth_state,
+                                      &sentinel_deliver_auth_config,
                                       &fa_input);
         }
 #endif
@@ -1178,12 +1392,12 @@ void Gimbal_Update(Input_Data_t *input)
                        : 0.0f;
     pitch_target_rate_cmd = pitch_intent * GIMBAL_PITCH_MAX_SPEED_DEG_S;
     /*
-     * 自瞄采纳时 pitch_hold_ref 已由视觉推进，这里不得再按手动意图积分，
+     * 自动跟随采纳时 pitch_hold_ref 已由视觉推进，这里不得再按手动意图积分，
      * 否则操作手残留的摇杆量会与视觉目标叠加。
      */
     /*
-     * 台架 PG 参考：绝对 IMU Pitch。任何摇杆输入都取消它，操作手随时能接管；
-     * 视觉接管（vision_held）优先级更高，PG 只在视觉未接管时生效。
+     * 台架 PG 参考：绝对 IMU Pitch，优先于视觉推进；超过取消阈值的
+     * Pitch 摇杆输入或 PGR 会取消它，操作手随时能接管。
      */
     if (pitch_intent > GIMBAL_BENCH_REF_STICK_CANCEL ||
         pitch_intent < -GIMBAL_BENCH_REF_STICK_CANCEL) {
@@ -1206,6 +1420,21 @@ void Gimbal_Update(Input_Data_t *input)
     pitch_hold_ref = pitch_reference;
     (void)PublishPitchCommand(ANGLE_LOOP, pitch_reference,
                               MOTOR_ENALBED, imu_available);
+
+#if VISION_ENABLE && VISION_LEAD_EXTRAP_ENABLE
+    {
+        RmCriticalState ref_state = RmCritical_Enter();
+        bool active = vision_held != 0U && vision_abs_ref_valid &&
+                      vision_target_lead_ms > 0.0f;
+        vision_fast_yaw_active = active && yaw_outer_loop == ANGLE_LOOP &&
+            !bench_yaw_ref_valid && input->yaw_control_active == 0U &&
+            VISION_YAW_FOLLOW_ENABLE != 0U;
+        vision_fast_pitch_active = active && !bench_pitch_ref_valid &&
+            input->pitch_control_active == 0U;
+        vision_fast_last_ms = now_ms;
+        RmCritical_Exit(ref_state);
+    }
+#endif
 
     if (yaw_control_state.mode != last_yaw_ctrl_mode) {
         MDBG_GMB("yaw loop -> %u", (unsigned)yaw_control_state.mode);
@@ -1254,6 +1483,10 @@ void Gimbal_Stop(void)
         RmCriticalState hist_state = RmCritical_Enter();
         imu_history_count = 0U;
         imu_history_head = 0U;
+#if VISION_ENABLE
+        ResetVisionLead();
+        vision_ref_config_version++;
+#endif
         RmCritical_Exit(hist_state);
     }
     vision_held = 0U;
@@ -1668,6 +1901,90 @@ bool Gimbal_SetYawSpeedPid(float kp, float ki, float kd)
     return true;
 }
 
+bool Gimbal_SetVisionTargetLeadMs(float lead_ms)
+{
+#if VISION_ENABLE
+    if (!Gimbal_FloatIsFinite(lead_ms) || lead_ms < 0.0f || lead_ms > 150.0f) {
+        return false;
+    }
+    RmCriticalState state = RmCritical_Enter();
+    vision_target_lead_ms = lead_ms;
+    vision_ref_config_version++;
+    vision_abs_ref_valid = false;
+    RmCritical_Exit(state);
+    return true;
+#else
+    (void)lead_ms;
+    return false;
+#endif
+}
+
+bool Gimbal_GetVisionTargetLeadMs(float *lead_ms)
+{
+#if VISION_ENABLE
+    if (lead_ms == NULL) {
+        return false;
+    }
+    RmCriticalState state = RmCritical_Enter();
+    *lead_ms = vision_target_lead_ms;
+    RmCritical_Exit(state);
+    return true;
+#else
+    (void)lead_ms;
+    return false;
+#endif
+}
+
+bool Gimbal_SetVisionBallisticComp(bool enable, float speed_override_mps,
+                                   float drag_k_per_m)
+{
+#if VISION_ENABLE
+    if (!Gimbal_FloatIsFinite(speed_override_mps) ||
+        !Gimbal_FloatIsFinite(drag_k_per_m) ||
+        (speed_override_mps != 0.0f &&
+         (speed_override_mps < 5.0f || speed_override_mps > 100.0f)) ||
+        drag_k_per_m < 0.0f || drag_k_per_m > 0.5f) {
+        return false;
+    }
+
+    RmCriticalState state = RmCritical_Enter();
+    vision_ballistic_comp_enable = enable;
+    vision_ballistic_speed_override_mps = speed_override_mps;
+    vision_ballistic_drag_k = drag_k_per_m;
+    vision_ref_config_version++;
+    vision_abs_ref_valid = false;
+    RmCritical_Exit(state);
+    return true;
+#else
+    (void)enable;
+    (void)speed_override_mps;
+    (void)drag_k_per_m;
+    return false;
+#endif
+}
+
+bool Gimbal_GetVisionBallisticComp(bool *enable, float *speed_override_mps,
+                                   float *drag_k_per_m)
+{
+#if VISION_ENABLE
+    if (enable == NULL || speed_override_mps == NULL || drag_k_per_m == NULL) {
+        return false;
+    }
+
+    RmCriticalState state = RmCritical_Enter();
+    *enable = vision_ballistic_comp_enable;
+    *speed_override_mps = vision_ballistic_speed_override_mps;
+    *drag_k_per_m = vision_ballistic_drag_k;
+    RmCritical_Exit(state);
+    return true;
+#else
+    (void)enable;
+    (void)speed_override_mps;
+    (void)drag_k_per_m;
+    return false;
+#endif
+}
+
 bool Gimbal_SetVisionLatencyMs(float delay_ms)
 {
 #if VISION_ENABLE
@@ -1680,6 +1997,7 @@ bool Gimbal_SetVisionLatencyMs(float delay_ms)
 
     state = RmCritical_Enter();
     vision_latency_comp_ms = delay_ms;
+    vision_ref_config_version++;
     vision_abs_ref_valid = false;
     RmCritical_Exit(state);
     return true;
@@ -1763,6 +2081,7 @@ bool Gimbal_SetVisionAimTrim(float pitch_deg, float yaw_deg)
     vision_pitch_trim_deg = pitch_deg;
     vision_yaw_trim_deg = yaw_deg;
 #if VISION_ENABLE
+    vision_ref_config_version++;
     vision_abs_ref_valid = false;
 #endif
     RmCritical_Exit(state);

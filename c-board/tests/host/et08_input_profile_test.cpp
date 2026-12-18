@@ -116,7 +116,7 @@ static void TestSafeGateAndArmEdge(void)
     CHECK(output.operator_enable_request == 0U);
     CHECK(output.operator_safe_position == 1U);
     CHECK(output.operator_arm_event == 0U);
-    CHECK(output.fire_mode == ROBOT_FIRE_DISABLED);
+    CHECK(output.deliver_mode == ROBOT_DELIVER_DISABLED);
 
     state.switches[ET08_CONTROL_SWITCH_SB] = REMOTE_SWITCH_UP;
     CHECK(rm::robot::MapEt08Input(state, kConfig, output));
@@ -171,8 +171,8 @@ static void TestUnsafeControlsCannotReuseSafeSnapshot(void)
     state.switch_changed_mask = SwitchBit(ET08_CONTROL_SWITCH_SA);
     CHECK(rm::robot::MapEt08Input(state, kConfig, output));
     CHECK(output.operator_arm_event == 1U);
-    CHECK(output.fire_mode == ROBOT_FIRE_CONTINUOUS);
-    CHECK(output.fire_trigger_down == 1U);
+    CHECK(output.deliver_mode == ROBOT_DELIVER_CONTINUOUS);
+    CHECK(output.deliver_trigger_down == 1U);
     safety = SafetyInputsFrom(output);
     CHECK(RmSafety_Update(&manager, &safety));
     CHECK(manager.state == RM_SAFETY_STATE_DISARMED);
@@ -219,7 +219,7 @@ static void TestModeAndMotionMapping(void)
 
     state.switches[ET08_CONTROL_SWITCH_SB] = REMOTE_SWITCH_MIDDLE;
     CHECK(rm::robot::MapEt08Input(state, kConfig, output));
-    CHECK(output.control_mode == ROBOT_CONTROL_AUTO_AIM);
+    CHECK(output.control_mode == ROBOT_CONTROL_AUTO_ALIGN);
 
     state.switches[ET08_CONTROL_SWITCH_SB] = REMOTE_SWITCH_UP;
     CHECK(rm::robot::MapEt08Input(state, kConfig, output));
@@ -236,33 +236,33 @@ static void TestFireModeAndTriggerEdges(void)
     state.switches[ET08_CONTROL_SWITCH_SD] = REMOTE_SWITCH_UP;
     state.switch_changed_mask = SwitchBit(ET08_CONTROL_SWITCH_SD);
     CHECK(rm::robot::MapEt08Input(state, kConfig, output));
-    CHECK(output.fire_mode == ROBOT_FIRE_SINGLE);
-    CHECK(output.fire_trigger_down == 1U);
-    CHECK(output.fire_trigger_pressed == 1U);
-    CHECK(output.fire_trigger_released == 0U);
+    CHECK(output.deliver_mode == ROBOT_DELIVER_SINGLE);
+    CHECK(output.deliver_trigger_down == 1U);
+    CHECK(output.deliver_trigger_pressed == 1U);
+    CHECK(output.deliver_trigger_released == 0U);
 
     state.switch_changed_mask = 0U;
     CHECK(rm::robot::MapEt08Input(state, kConfig, output));
-    CHECK(output.fire_trigger_down == 1U);
-    CHECK(output.fire_trigger_pressed == 0U);
+    CHECK(output.deliver_trigger_down == 1U);
+    CHECK(output.deliver_trigger_pressed == 0U);
 
     state.switches[ET08_CONTROL_SWITCH_SD] = REMOTE_SWITCH_DOWN;
     state.switch_changed_mask = SwitchBit(ET08_CONTROL_SWITCH_SD);
     CHECK(rm::robot::MapEt08Input(state, kConfig, output));
-    CHECK(output.fire_trigger_down == 0U);
-    CHECK(output.fire_trigger_released == 1U);
+    CHECK(output.deliver_trigger_down == 0U);
+    CHECK(output.deliver_trigger_released == 1U);
 
     state.switches[ET08_CONTROL_SWITCH_SC] = REMOTE_SWITCH_UP;
     state.switches[ET08_CONTROL_SWITCH_SD] = REMOTE_SWITCH_UP;
     CHECK(rm::robot::MapEt08Input(state, kConfig, output));
-    CHECK(output.fire_mode == ROBOT_FIRE_CONTINUOUS);
+    CHECK(output.deliver_mode == ROBOT_DELIVER_CONTINUOUS);
 
-    /* SA 下位拥有最高优先级，即便 SC/SD 仍在发射位置也清空请求。 */
+    /* SA 下位拥有最高优先级，即便 SC/SD 仍在投送位置也清空请求。 */
     state.switches[ET08_CONTROL_SWITCH_SA] = REMOTE_SWITCH_DOWN;
     CHECK(rm::robot::MapEt08Input(state, kConfig, output));
-    CHECK(output.fire_mode == ROBOT_FIRE_DISABLED);
-    CHECK(output.fire_trigger_down == 0U);
-    CHECK(output.fire_trigger_pressed == 0U);
+    CHECK(output.deliver_mode == ROBOT_DELIVER_DISABLED);
+    CHECK(output.deliver_trigger_down == 0U);
+    CHECK(output.deliver_trigger_pressed == 0U);
 }
 
 int main()

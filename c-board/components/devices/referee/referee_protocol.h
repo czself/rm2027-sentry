@@ -74,14 +74,14 @@ typedef enum
 	ID_game_robot_survivors = 0x0003,	   // 比赛机器人血量数据
 	ID_event_data = 0x0101,				   // 场地事件数据
 	ID_referee_warning = 0x0104,		   // 裁判警告数据
-	ID_dart_info = 0x0105,				   // 飞镖发射相关数据
+	ID_dart_info = 0x0105,				   // 飞镖投送相关数据
 	ID_game_robot_state = 0x0201,		   // 机器人状态数据
 	ID_power_heat_data = 0x0202,		   // 实时功率热量数据
 	ID_game_robot_pos = 0x0203,			   // 机器人位置数据
 	ID_buff_musk = 0x0204,				   // 机器人增益数据
 	ID_robot_hurt = 0x0206,				   // 伤害状态数据
-	ID_shoot_data = 0x0207,				   // 实时射击数据
-	ID_projectile_allowance = 0x0208,	   // 允许发弹量
+	ID_deliver_data = 0x0207,				   // 实时投送数据
+	ID_pellet_allowance = 0x0208,	   // 允许发弹量
 	ID_rfid_status = 0x0209,			   // 机器人 RFID 模块状态
 	ID_dart_client_cmd = 0x020A,		   // 飞镖选手端指令数据
 	ID_ground_robot_position = 0x020B,	   // 地面机器人位置数据
@@ -105,8 +105,8 @@ typedef enum
 	LEN_game_robot_pos = 12,					 // 0x0203
 	LEN_buff_musk = 8,							 // 0x0204
 	LEN_robot_hurt = 1,							 // 0x0206
-	LEN_shoot_data = 7,							 // 0x0207
-	LEN_projectile_allowance = 8,				 // 0x0208
+	LEN_deliver_data = 7,							 // 0x0207
+	LEN_pellet_allowance = 8,				 // 0x0208
 	LEN_rfid_status = 5,						 // 0x0209
 	LEN_dart_client_cmd = 6,					 // 0x020A
 	LEN_ground_robot_position = 40,				 // 0x020B
@@ -162,7 +162,7 @@ typedef struct
 	uint8_t count;
 } ext_referee_warning_t;
 
-/* ID: 0x0105  Byte:  3    飞镖发射相关数据 */
+/* ID: 0x0105  Byte:  3    飞镖投送相关数据 */
 typedef struct
 {
 	uint8_t dart_remaining_time;
@@ -176,12 +176,12 @@ typedef struct
 	uint8_t robot_level;
 	uint16_t current_HP;
 	uint16_t maximum_HP;
-	uint16_t shooter_barrel_cooling_value;
-	uint16_t shooter_barrel_heat_limit;
+	uint16_t delivery_tube_cooling_value;
+	uint16_t delivery_tube_heat_limit;
 	uint16_t chassis_power_limit;
 	uint8_t power_management_gimbal_output : 1;
 	uint8_t power_management_chassis_output : 1;
-	uint8_t power_management_shooter_output : 1;
+	uint8_t power_management_delivery_output : 1;
 } ext_game_robot_state_t;
 
 /* ID: 0x0202  Byte: 14    实时功率热量数据 */
@@ -191,8 +191,8 @@ typedef struct
 	uint16_t reserved_1;
 	float reserved_2;
 	uint16_t buffer_energy;
-	uint16_t shooter_17mm_barrel_heat;
-	uint16_t shooter_42mm_barrel_heat;
+	uint16_t delivery_17mm_tube_heat;
+	uint16_t delivery_42mm_tube_heat;
 } ext_power_heat_data_t;
 
 /* ID: 0x0203  Byte: 12    机器人位置数据 */
@@ -217,27 +217,27 @@ typedef struct
 /* ID: 0x0206  Byte:  1    伤害状态数据 */
 typedef struct
 {
-	uint8_t armor_id : 4;
+	uint8_t panel_id : 4;
 	uint8_t HP_deduction_reason : 4;
 } ext_robot_hurt_t;
 
-/* ID: 0x0207  Byte:  7    实时射击数据 */
+/* ID: 0x0207  Byte:  7    实时投送数据 */
 typedef struct
 {
-	uint8_t bullet_type;
-	uint8_t shooter_number;
+	uint8_t pellet_type;
+	uint8_t delivery_number;
 	uint8_t launching_frequency;
 	float initial_speed;
-} ext_shoot_data_t;
+} ext_deliver_data_t;
 
 /* ID: 0x0208  Byte:  8    允许发弹量 */
 typedef struct
 {
-	uint16_t projectile_allowance_17mm;
-	uint16_t projectile_allowance_42mm;
+	uint16_t pellet_allowance_17mm;
+	uint16_t pellet_allowance_42mm;
 	uint16_t remaining_gold_coin;
-	uint16_t projectile_allowance_fortress;
-} ext_projectile_allowance_t;
+	uint16_t pellet_allowance_fortress;
+} ext_pellet_allowance_t;
 
 /* ID: 0x0209  Byte:  5    机器人 RFID 模块状态 */
 typedef struct

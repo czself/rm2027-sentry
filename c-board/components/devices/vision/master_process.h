@@ -30,16 +30,16 @@
 #pragma pack(1)
 typedef enum
 {
-	NO_FIRE = 0,
-	AUTO_FIRE = 1,
-	AUTO_AIM = 2
-} Fire_Mode_e;
+	NO_DELIVER = 0,
+	AUTO_DELIVER = 1,
+	AUTO_ALIGN = 2
+} Deliver_Mode_e;
 
 typedef enum
 {
 	NO_TARGET = 0,
 	TARGET_CONVERGING = 1,
-	READY_TO_FIRE = 2
+	READY_TO_DELIVER = 2
 } Target_State_e;
 
 typedef enum
@@ -57,7 +57,7 @@ typedef enum
 
 typedef struct
 {
-	Fire_Mode_e fire_mode;
+	Deliver_Mode_e deliver_mode;
 	Target_State_e target_state;
 	Target_Type_e target_type;
 
@@ -70,30 +70,30 @@ typedef enum
 	COLOR_NONE = 0,
 	COLOR_BLUE = 1,
 	COLOR_RED = 2,
-} Enemy_Color_e;
+} Rival_Color_e;
 
 typedef enum
 {
-	VISION_MODE_AIM = 0,
+	VISION_MODE_ALIGN = 0,
 	VISION_MODE_SMALL_BUFF = 1,
 	VISION_MODE_BIG_BUFF = 2
 } Work_Mode_e;
 
 typedef enum
 {
-	BULLET_SPEED_NONE = 0,
+	PELLET_SPEED_NONE = 0,
 	BIG_AMU_10 = 10,
 	SMALL_AMU_15 = 15,
 	BIG_AMU_16 = 16,
 	SMALL_AMU_18 = 18,
 	SMALL_AMU_30 = 30,
-} Bullet_Speed_e;
+} Pellet_Speed_e;
 
 typedef struct
 {
-	Enemy_Color_e enemy_color;
+	Rival_Color_e rival_color;
 	Work_Mode_e work_mode;
-	Bullet_Speed_e bullet_speed;
+	Pellet_Speed_e pellet_speed;
 
 	float yaw;
 	float pitch;
@@ -117,11 +117,11 @@ void VisionSend();
 /**
  * @brief 设置视觉发送标志位
  *
- * @param enemy_color
+ * @param rival_color
  * @param work_mode
- * @param bullet_speed
+ * @param pellet_speed
  */
-void VisionSetFlag(Enemy_Color_e enemy_color, Work_Mode_e work_mode, Bullet_Speed_e bullet_speed);
+void VisionSetFlag(Rival_Color_e rival_color, Work_Mode_e work_mode, Pellet_Speed_e pellet_speed);
 
 /**
  * @brief 设置发送数据的姿态部分

@@ -36,7 +36,7 @@ static void test_online_is_independent_from_target(void)
     CHECK(!RmVisionLinkState_HasValidTarget(&state));
     CHECK(!RmVisionLinkState_HasTarget(&state));
 
-    /* 自瞄开启后仍需等待一帧，不能复用手动模式期间的旧帧。 */
+    /* 自动跟随开启后仍需等待一帧，不能复用手动模式期间的旧帧。 */
     RmVisionLinkState_SetAutoAim(&state, true);
     CHECK(RmVisionLinkState_IsOnline(&state));
     CHECK(!RmVisionLinkState_HasTarget(&state));
@@ -74,12 +74,12 @@ static void test_invalid_and_lost_frames_fail_safe(void)
     CHECK(!RmVisionLinkState_HasValidTarget(&state));
     CHECK(!RmVisionLinkState_HasTarget(&state));
 
-    /* 离线后即使保留自瞄电平，也必须等待新帧恢复。 */
+    /* 离线后即使保留自动跟随电平，也必须等待新帧恢复。 */
     RmVisionLinkState_ConsumeFrame(&state, true, true);
     CHECK(RmVisionLinkState_HasTarget(&state));
 }
 
-static void test_auto_aim_edge_clears_target(void)
+static void test_auto_align_edge_clears_target(void)
 {
     RmVisionLinkState state;
 
@@ -103,7 +103,7 @@ int main(void)
 {
     test_online_is_independent_from_target();
     test_invalid_and_lost_frames_fail_safe();
-    test_auto_aim_edge_clears_target();
+    test_auto_align_edge_clears_target();
 
     printf("vision_link_state: %u checks, %u failures\n", checks, failures);
     return (failures == 0U) ? 0 : 1;

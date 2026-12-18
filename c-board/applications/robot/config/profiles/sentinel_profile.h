@@ -4,7 +4,7 @@
  *
  * M1-M2：只做编译期验证，不改变已有电机控制算法。
  * M3：接入裁判战斗快照。
- * M4：接入 FireAuthorization 火控许可。
+ * M4：接入 FireAuthorization 投送控制许可。
  */
 
 #ifndef PROFILE_SENTINEL_PROFILE_H
@@ -37,10 +37,10 @@ typedef struct {
 } SentinelRuntimeInput;
 
 typedef struct {
-    bool auto_aim_enabled;
-    bool auto_fire_allowed;
+    bool auto_align_enabled;
+    bool auto_deliver_allowed;
     bool spin_enabled;
-    uint8_t target_policy; /* 当前阶段固定为 ENEMY_ONLY */
+    uint8_t target_policy; /* 当前阶段固定为 RIVAL_ONLY */
 } SentinelRuntimeOutput;
 
 /*============================================================================

@@ -89,7 +89,7 @@ static void test_encode_telemetry(void)
 
     tl.flags = 0x0005U;
     tl.seq = 1234U;
-    tl.bullet_speed = 15U;
+    tl.pellet_speed = 15U;
     tl.yaw = 45.5f;
     tl.pitch = -12.25f;
     tl.roll = 1.5f;
@@ -151,11 +151,11 @@ static void test_decode_target(void)
     CHECK(tg.r2 == 0.25f, "target r2, got %f", (double)tg.r2);
     CHECK(tg.dz == 0.0f, "target dz");
 
-    /* flags 解码：0x47 = tracking(0x1) | id=3(0x6) | armors=4(0x40) */
+    /* flags 解码：0x47 = tracking(0x1) | id=3(0x6) | panels=4(0x40) */
     CHECK(RmVisionTarget_GetTargetId(&tg) == 3U, "target id 3, got %u",
           (unsigned)RmVisionTarget_GetTargetId(&tg));
-    CHECK(RmVisionTarget_GetArmorsNum(&tg) == 4U, "target armors 4, got %u",
-          (unsigned)RmVisionTarget_GetArmorsNum(&tg));
+    CHECK(RmVisionTarget_GetPanelsNum(&tg) == 4U, "target panels 4, got %u",
+          (unsigned)RmVisionTarget_GetPanelsNum(&tg));
     CHECK((tg.flags & RM_VISION_TARGET_FLAG_TRACKING) != 0U, "tracking set");
 
     /* out 可为 NULL，仅做校验 */
@@ -726,10 +726,10 @@ static void test_flags_helpers(void)
               RM_VISION_TARGET_FLAG_ID_SHIFT ==
               3U,
           "set id 3");
-    CHECK((flags & RM_VISION_TARGET_FLAG_ARMORS_MASK) >>
-              RM_VISION_TARGET_FLAG_ARMORS_SHIFT ==
+    CHECK((flags & RM_VISION_TARGET_FLAG_PANELS_MASK) >>
+              RM_VISION_TARGET_FLAG_PANELS_SHIFT ==
               4U,
-          "set armors 4");
+          "set panels 4");
 
     RmVisionTarget_SetTarget(&flags, 7U, 2U);
     CHECK(RmVisionTarget_GetTargetId(&(RmVisionTarget){.flags = flags}) == 7U,
@@ -745,10 +745,10 @@ static void test_flags_helpers(void)
     RmVisionTarget_SetTarget(&tg.flags, 6U, 3U);
     tg.flags = (uint16_t)(tg.flags | RM_VISION_TARGET_FLAG_TRACKING);
     CHECK(RmVisionTarget_GetTargetId(&tg) == 6U, "get id 6");
-    CHECK(RmVisionTarget_GetArmorsNum(&tg) == 3U, "get armors 3");
+    CHECK(RmVisionTarget_GetPanelsNum(&tg) == 3U, "get panels 3");
 
     CHECK(RmVisionTarget_GetTargetId(NULL) == 0U, "NULL id getter");
-    CHECK(RmVisionTarget_GetArmorsNum(NULL) == 0U, "NULL armors getter");
+    CHECK(RmVisionTarget_GetPanelsNum(NULL) == 0U, "NULL panels getter");
     RmVisionTarget_SetTarget(NULL, 1U, 1U); /* 必须安全 */
 
     /* flags 位不重叠 */
@@ -756,17 +756,17 @@ static void test_flags_helpers(void)
            RM_VISION_TARGET_FLAG_ID_MASK) == 0U,
           "tracking must not overlap id");
     CHECK((RM_VISION_TARGET_FLAG_ID_MASK &
-           RM_VISION_TARGET_FLAG_ARMORS_MASK) == 0U,
-          "id must not overlap armors");
-    CHECK((RM_VISION_TARGET_FLAG_ARMORS_MASK &
-           RM_VISION_TARGET_FLAG_FIRE_ADVICE) == 0U,
-          "armors must not overlap fire advice");
+           RM_VISION_TARGET_FLAG_PANELS_MASK) == 0U,
+          "id must not overlap panels");
+    CHECK((RM_VISION_TARGET_FLAG_PANELS_MASK &
+           RM_VISION_TARGET_FLAG_DELIVER_ADVICE) == 0U,
+          "panels must not overlap deliver advice");
 
     /* 遥测 flags 位不重叠 */
-    CHECK((RM_VISION_TELEM_FLAG_ENEMY_COLOR &
+    CHECK((RM_VISION_TELEM_FLAG_RIVAL_COLOR &
            RM_VISION_TELEM_FLAG_RESET_TRACKER) == 0U,
           "telemetry flags must not overlap");
-    CHECK((RM_VISION_TELEM_FLAG_AUTO_AIM_ENABLE &
+    CHECK((RM_VISION_TELEM_FLAG_AUTO_ALIGN_ENABLE &
            RM_VISION_TELEM_FLAG_MANUAL_TRIM_ENABLE) == 0U,
           "telemetry flags must not overlap (2)");
 }
@@ -815,10 +815,10 @@ static void test_telemetry_roundtrip(void)
     uint16_t n;
 
     RmVisionTelemetry_InitEmpty(&src);
-    src.flags = RM_VISION_TELEM_FLAG_ENEMY_COLOR |
-                RM_VISION_TELEM_FLAG_AUTO_AIM_ENABLE;
+    src.flags = RM_VISION_TELEM_FLAG_RIVAL_COLOR |
+                RM_VISION_TELEM_FLAG_AUTO_ALIGN_ENABLE;
     src.seq = 4242U;
-    src.bullet_speed = 15U;
+    src.pellet_speed = 15U;
     src.yaw = -179.5f;
     src.pitch = 12.25f;
     src.roll = -3.5f;
@@ -835,14 +835,14 @@ static void test_telemetry_roundtrip(void)
     memset(&dst, 0, sizeof(dst));
     dst.flags = wire.flags;
     dst.seq = wire.seq;
-    dst.bullet_speed = wire.bullet_speed;
+    dst.pellet_speed = wire.pellet_speed;
     dst.yaw = wire.yaw;
     dst.pitch = wire.pitch;
     dst.roll = wire.roll;
 
     CHECK(dst.flags == src.flags, "roundtrip flags");
     CHECK(dst.seq == src.seq, "roundtrip seq");
-    CHECK(dst.bullet_speed == src.bullet_speed, "roundtrip bullet");
+    CHECK(dst.pellet_speed == src.pellet_speed, "roundtrip pellet");
     CHECK(dst.yaw == src.yaw, "roundtrip yaw");
     CHECK(dst.pitch == src.pitch, "roundtrip pitch");
     CHECK(dst.roll == src.roll, "roundtrip roll");

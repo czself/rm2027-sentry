@@ -195,51 +195,51 @@ target_compile_options(test_gimbal_units PRIVATE
 target_link_libraries(test_gimbal_units PRIVATE m)
 add_test(NAME gimbal_units COMMAND test_gimbal_units)
 
-add_executable(test_shoot_config
-    shoot_config_test.c
+add_executable(test_deliver_config
+    deliver_config_test.c
 )
-target_include_directories(test_shoot_config PRIVATE
+target_include_directories(test_deliver_config PRIVATE
     stubs
     ../../applications/robot/config
 )
-target_compile_features(test_shoot_config PRIVATE c_std_11)
-target_compile_options(test_shoot_config PRIVATE
+target_compile_features(test_deliver_config PRIVATE c_std_11)
+target_compile_options(test_deliver_config PRIVATE
     -Wall
     -Wextra
     -Wpedantic
     -Werror
 )
-target_link_libraries(test_shoot_config PRIVATE m)
-add_test(NAME shoot_config COMMAND test_shoot_config)
+target_link_libraries(test_deliver_config PRIVATE m)
+add_test(NAME deliver_config COMMAND test_deliver_config)
 
-add_library(rm_shoot_trigger_host STATIC
-    ../../applications/robot/shoot/shoot_trigger.c
+add_library(rm_deliver_trigger_host STATIC
+    ../../applications/robot/deliver/deliver_trigger.c
 )
-target_include_directories(rm_shoot_trigger_host PUBLIC
-    ../../applications/robot/shoot
+target_include_directories(rm_deliver_trigger_host PUBLIC
+    ../../applications/robot/deliver
 )
-target_compile_features(rm_shoot_trigger_host PUBLIC c_std_11)
-target_compile_options(rm_shoot_trigger_host PRIVATE
+target_compile_features(rm_deliver_trigger_host PUBLIC c_std_11)
+target_compile_options(rm_deliver_trigger_host PRIVATE
     -Wall
     -Wextra
     -Wpedantic
     -Werror
 )
 
-add_executable(test_shoot_trigger
-    shoot_trigger_test.c
+add_executable(test_deliver_trigger
+    deliver_trigger_test.c
 )
-target_link_libraries(test_shoot_trigger PRIVATE
-    rm_shoot_trigger_host
+target_link_libraries(test_deliver_trigger PRIVATE
+    rm_deliver_trigger_host
 )
-target_compile_features(test_shoot_trigger PRIVATE c_std_11)
-target_compile_options(test_shoot_trigger PRIVATE
+target_compile_features(test_deliver_trigger PRIVATE c_std_11)
+target_compile_options(test_deliver_trigger PRIVATE
     -Wall
     -Wextra
     -Wpedantic
     -Werror
 )
-add_test(NAME shoot_trigger COMMAND test_shoot_trigger)
+add_test(NAME deliver_trigger COMMAND test_deliver_trigger)
 
 add_library(rm_chassis_kinematics_host STATIC
     ../../applications/robot/chassis/chassis_follow.c
@@ -483,22 +483,22 @@ target_compile_options(test_vision_link_state PRIVATE
 
 add_test(NAME vision_link_state COMMAND test_vision_link_state)
 
-add_executable(test_vision_aim
-    vision_aim_test.c
+add_executable(test_vision_align
+    vision_align_test.c
 )
-target_include_directories(test_vision_aim PRIVATE
+target_include_directories(test_vision_align PRIVATE
     ../../applications/robot/gimbal
 )
-target_compile_features(test_vision_aim PRIVATE c_std_11)
-target_compile_options(test_vision_aim PRIVATE
+target_compile_features(test_vision_align PRIVATE c_std_11)
+target_compile_options(test_vision_align PRIVATE
     -Wall
     -Wextra
     -Wpedantic
     -Werror
 )
-target_link_libraries(test_vision_aim PRIVATE m)
+target_link_libraries(test_vision_align PRIVATE m)
 
-add_test(NAME vision_aim COMMAND test_vision_aim)
+add_test(NAME vision_align COMMAND test_vision_align)
 
 add_library(rm_sentinel_target_policy_host STATIC
     ../../applications/robot/config/profiles/sentinel_target_policy.c
@@ -532,3 +532,36 @@ target_compile_options(test_sentinel_target_policy PRIVATE
 )
 
 add_test(NAME sentinel_target_policy COMMAND test_sentinel_target_policy)
+
+add_executable(test_tuning_telemetry_rx
+    tuning_telemetry_rx_test.c
+    ../../applications/robot/diagnostics/tuning_telemetry.c
+)
+target_include_directories(test_tuning_telemetry_rx PRIVATE
+    ../../applications/robot/diagnostics)
+target_compile_definitions(test_tuning_telemetry_rx PRIVATE TUNING_TELEMETRY_RX_ONLY)
+target_compile_features(test_tuning_telemetry_rx PRIVATE c_std_11)
+target_compile_options(test_tuning_telemetry_rx PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME tuning_telemetry_rx COMMAND test_tuning_telemetry_rx)
+
+add_executable(test_ins_mount
+    ins_mount_test.c
+    ../../components/devices/imu/ins/ins_task.c
+)
+target_include_directories(test_ins_mount PRIVATE ../../components/devices/imu/ins)
+# Exercise the firmware's matrix calculation with host libm in place of CMSIS-DSP.
+target_compile_definitions(test_ins_mount PRIVATE
+    INS_MOUNT_ONLY arm_sin_f32=sinf arm_cos_f32=cosf)
+target_compile_features(test_ins_mount PRIVATE c_std_11)
+target_compile_options(test_ins_mount PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(test_ins_mount PRIVATE m)
+add_test(NAME ins_mount COMMAND test_ins_mount)
+
+add_executable(test_gimbal_lead
+    gimbal_lead_test.c
+)
+target_include_directories(test_gimbal_lead PRIVATE ../../applications/robot/gimbal)
+target_compile_features(test_gimbal_lead PRIVATE c_std_11)
+target_compile_options(test_gimbal_lead PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(test_gimbal_lead PRIVATE m)
+add_test(NAME gimbal_lead COMMAND test_gimbal_lead)

@@ -1,6 +1,6 @@
 # =============================================================================
 # @file tests/firmware/leg/wheelleg_all_test/CMakeLists.txt
-# @brief Wheel-leg all-in-one test (balance + gimbal + shooter)
+# @brief Wheel-leg all-in-one test (balance + gimbal + delivery)
 # =============================================================================
 
 project(wheelleg_all_test)

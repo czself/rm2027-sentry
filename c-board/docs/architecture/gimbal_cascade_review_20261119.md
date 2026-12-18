@@ -27,12 +27,12 @@ flowchart LR
 | 执行器 | 当前 C 板控制链 | 反馈 |
 | --- | --- | --- |
 | Pitch GM6020 | 参考角 → 角度 PD → 速度 PI → 电调给定 | IMU Pitch；GyroX 转 deg/s |
-| Yaw GM6020，自瞄/角度保持 | 参考角 → 角度 PID → 速度 PID → 电调给定 | IMU 累计 Yaw；GyroZ 转 deg/s |
+| Yaw GM6020，自动跟随/角度保持 | 参考角 → 角度 PID → 速度 PID → 电调给定 | IMU 累计 Yaw；GyroZ 转 deg/s |
 | Yaw 手动活动/制动 | 速度目标/零速度 → 速度 PID → 电调给定 | IMU GyroZ |
 | 底盘 M3508 | 轮速参考 → 速度 PID → C 板电流 PID → 电调给定 | 编码器转速 rad/s；电调转矩电流反馈 |
 | 摩擦轮 M3508 | 轮速参考 → 速度 PID → 电调给定 | 编码器转速 rad/s |
-| 拨弹 M2006，单发 | 累计编码器角目标 → 角度 PID → 速度 PID → 电调给定 | 电机编码器角与转速 deg/s |
-| 拨弹 M2006，连发 | 速度目标 → 速度 PID → 电调给定 | 编码器转速 deg/s |
+| 供料 M2006，单发 | 累计编码器角目标 → 角度 PID → 速度 PID → 电调给定 | 电机编码器角与转速 deg/s |
+| 供料 M2006，连发 | 速度目标 → 速度 PID → 电调给定 | 编码器转速 deg/s |
 
 底盘跟随云台时，车体相对 Yaw 误差还会在应用层生成底盘旋转速度，再经过运动学
 解算分配轮速；该层与云台自身的视觉、姿态闭环不同。
@@ -42,13 +42,13 @@ flowchart LR
 - `applications/robot/robot_app.c`：控制任务形成各模块命令，电机任务先更新 IMU 反馈再运行电机闭环。
 - `applications/robot/gimbal/gimbal.c`：参考生成、视觉门控、前馈与云台配置。
 - `components/devices/motor/dji/dji_motor.c`：按使能位依次计算角度、速度、电流控制器。
-- `applications/robot/chassis/chassis.c`、`applications/robot/shoot/shoot.c`：其他电机环路配置。
+- `applications/robot/chassis/chassis.c`、`applications/robot/deliver/deliver.c`：其他电机环路配置。
 
 ## Pitch 的实际执行过程
 
 1. INS 任务每 1 ms 更新姿态。电机任务每 5 ms 读取最新快照，更新 IMU Pitch 和
    GyroX（rad/s 转 deg/s）的反馈缓存。
-2. 应用任务每 20 ms 执行 `Gimbal_Update()`。自瞄需处于对应模式、Yaw 为 ANGLE、
+2. 应用任务每 20 ms 执行 `Gimbal_Update()`。自动跟随需处于对应模式、Yaw 为 ANGLE、
    视觉目标在线且 TRACKING、数值有效；哨兵 profile 还需通过目标策略。
 3. 每个新 `target.seq` 只解算一次视觉角度。Pitch 的几何修正量为：
 

@@ -10,6 +10,34 @@
  ******************************************************************************
  */
 #include "ins_task.h"
+#include <math.h>
+
+static float ins_mount_yaw_deg = 0.0f;
+static float ins_mount_pitch_deg = 0.0f;
+static float ins_mount_roll_deg = 0.0f;
+
+void INS_SetMountAnglesDeg(float yaw_deg, float pitch_deg, float roll_deg)
+{
+    if (!isfinite(yaw_deg) || !isfinite(pitch_deg) || !isfinite(roll_deg)) {
+        return;
+    }
+    ins_mount_yaw_deg = yaw_deg;
+    ins_mount_pitch_deg = pitch_deg;
+    ins_mount_roll_deg = roll_deg;
+}
+
+void INS_InitMountParams(IMU_Param_t *param)
+{
+    *param = (IMU_Param_t){
+        .flag = 1U, /* Force matrix initialization even at zero angles. */
+        .scale = {1.0f, 1.0f, 1.0f},
+        .Yaw = ins_mount_yaw_deg,
+        .Pitch = ins_mount_pitch_deg,
+        .Roll = ins_mount_roll_deg,
+    };
+}
+
+#ifndef INS_MOUNT_ONLY
 #include "controller.h"
 #include "QuaternionEKF.h"
 #include "spi.h"
@@ -36,8 +64,6 @@ const float zb[3] = {0, 0, 1};
 static uint32_t INS_DWT_Count = 0;
 static float dt = 0, t = 0;
 static float RefTemp = 40; // 恒温设定温度
-
-static void IMU_Param_Correction(IMU_Param_t *param, float gyro[3], float accel[3]);
 
 static void INS_PublishSnapshot(void)
 {
@@ -88,6 +114,10 @@ static void InitQuaternion(float *init_q4)
     }
     for (uint8_t i = 0; i < 3; ++i)
         acc_init[i] /= 100;
+    {
+        float dummy_gyro[3] = {0.0f, 0.0f, 0.0f};
+        INS_ApplyMountCorrection(&IMU_Param, dummy_gyro, acc_init);
+    }
     if (NormOf3d(acc_init) < 0.000001f) {
         init_q4[0] = 1.0f;
         init_q4[1] = 0.0f;
@@ -143,20 +173,20 @@ attitude_t *INS_InitWithTimeout(uint32_t timeout_ms)
         return NULL;
     }
 
+#if defined(INS_DIAGNOSTIC_OFFLINE_CALIBRATION) && INS_DIAGNOSTIC_OFFLINE_CALIBRATION
+    /* [临时诊断] 跳过上电在线校准，直接使用 BMI088driver.h 的离线标定常数。
+     * 原第二参数为 1U；本板在线校准窗口反复提前中断，导致 INS 初始化超时。 */
+    ins_sensor_init_error = BMI088InitWithTimeout(&hspi1, 0U, timeout_ms);
+#else
     ins_sensor_init_error = BMI088InitWithTimeout(&hspi1, 1U, timeout_ms);
+#endif
     if (ins_sensor_init_error != BMI088_NO_ERROR) {
         IMUPWMSet(0U);
         (void)HAL_TIM_PWM_Stop(&htim10, TIM_CHANNEL_1);
         ins_init_status = INS_INIT_SENSOR_ERROR;
         return NULL;
     }
-    IMU_Param.scale[X] = 1;
-    IMU_Param.scale[Y] = 1;
-    IMU_Param.scale[Z] = 1;
-    IMU_Param.Yaw = 0;
-    IMU_Param.Pitch = 0;
-    IMU_Param.Roll = 0;
-    IMU_Param.flag = 1;
+    INS_InitMountParams(&IMU_Param);
 
     float init_quaternion[4] = {0};
     InitQuaternion(init_quaternion);
@@ -238,8 +268,7 @@ void INS_Task(void)
         INS.Gyro[Y] = BMI088.Gyro[Y];
         INS.Gyro[Z] = BMI088.Gyro[Z];
 
-        // demo function,用于修正安装误差,可以不管,本demo暂时没用
-        IMU_Param_Correction(&IMU_Param, INS.Gyro, INS.Accel);
+        INS_ApplyMountCorrection(&IMU_Param, INS.Gyro, INS.Accel);
 
         // 计算重力加速度矢量和b系的XY两轴的夹角,可用作功能扩展,本demo暂时没用
         // INS.atanxz = -atan2f(INS.Accel[X], INS.Accel[Z]) * 180 / PI;
@@ -328,15 +357,9 @@ void EarthFrameToBodyFrame(const float *vecEF, float *vecBF, float *q)
                        (0.5f - q[1] * q[1] - q[2] * q[2]) * vecEF[2]);
 }
 
-/**
- * @brief reserved.用于修正IMU安装误差与标度因数误差,即陀螺仪轴和云台轴的安装偏移
- *
- *
- * @param param IMU参数
- * @param gyro  角速度
- * @param accel 加速度
- */
-static void IMU_Param_Correction(IMU_Param_t *param, float gyro[3], float accel[3])
+#endif /* INS_MOUNT_ONLY */
+
+void INS_ApplyMountCorrection(IMU_Param_t *param, float gyro[3], float accel[3])
 {
     static float lastYawOffset, lastPitchOffset, lastRollOffset;
     static float c_11, c_12, c_13, c_21, c_22, c_23, c_31, c_32, c_33;
@@ -353,7 +376,7 @@ static void IMU_Param_Correction(IMU_Param_t *param, float gyro[3], float accel[
         sinPitch = arm_sin_f32(param->Pitch / 57.295779513f);
         sinRoll = arm_sin_f32(param->Roll / 57.295779513f);
 
-        // 1.yaw(alpha) 2.pitch(beta) 3.roll(gamma)
+        /* Board to body: Rz(-yaw) * Rx(pitch) * Ry(roll). */
         c_11 = cosYaw * cosRoll + sinYaw * sinPitch * sinRoll;
         c_12 = cosPitch * sinYaw;
         c_13 = cosYaw * sinRoll - cosRoll * sinYaw * sinPitch;
@@ -398,6 +421,7 @@ static void IMU_Param_Correction(IMU_Param_t *param, float gyro[3], float accel[
     lastRollOffset = param->Roll;
 }
 
+#ifndef INS_MOUNT_ONLY
 //------------------------------------functions below are not used in this demo-------------------------------------------------
 //----------------------------------you can read them for learning or programming-----------------------------------------------
 //----------------------------------they could also be helpful for further design-----------------------------------------------
@@ -451,3 +475,4 @@ void EularAngleToQuaternion(float Yaw, float Pitch, float Roll, float *q)
     q[2] = sinPitch * cosRoll * sinYaw + cosPitch * sinRoll * cosYaw;
     q[3] = cosPitch * cosRoll * sinYaw - sinPitch * sinRoll * cosYaw;
 }
+#endif /* INS_MOUNT_ONLY */

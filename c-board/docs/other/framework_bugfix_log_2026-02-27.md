@@ -73,7 +73,7 @@ instance->temp_count = config->reload_count;
 
 ---
 
-## 4. `shoot` 任务编译错误（迁移阶段）
+## 4. `deliver` 任务编译错误（迁移阶段）
 
 ## 问题描述
 
@@ -94,4 +94,4 @@ error: 'now' undeclared (first use in this function)
 
 ## 修改文件
 
-1. `applications/robot/shoot/shoot.c`
+1. `applications/robot/deliver/deliver.c`

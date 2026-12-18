@@ -57,7 +57,7 @@ Pitch 轴心为原点，单位 mm，两挂点都在 `DEG` 对应的同一个实�
 
 - 固件开启 `ROBOT_TUNING_TELEMETRY_ENABLE=1`，USART6 = 115200 8N1
   （DAP 虚拟串口 `/dev/ttyACM0` 或 USB-TTL）。
-- 遥控在线、SA 上拨、**SB 中位（AUTO_AIM）**、Pitch 在行程中段。
+- 遥控在线、SA 上拨、**SB 中位（AUTO_ALIGN）**、Pitch 在行程中段。
 - 视觉链路在线且 `TRACKING=1`、目标静止。自动激励依赖 `PT` trim 平移
   锁存的视觉参考；视觉没接管时目标不会动，脚本会拒绝调参。
 - 台架状态，手不要放在俯仰机构内。
@@ -107,7 +107,7 @@ python3 auto_tune.py --auto --yes --amplitude 2.0
 ## 在线奖励驱动模式（online_rl.py）
 
 适合**视觉未接管、由操作手制造阶跃**的台架：你在 SB 下位用摇杆调位置、再切
-中位自瞄；脚本按目标角变化自动切试验段、打分、在线调参。
+中位自动跟随；脚本按目标角变化自动切试验段、打分、在线调参。
 
 ```bash
 python3 online_rl.py --yes --batch 2 --window 2.5

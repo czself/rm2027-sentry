@@ -8,6 +8,27 @@
 extern "C" {
 #endif
 
+/* At 115200 8N1, one 30 ms poll receives at most 346 B (<512 B).
+ * The ring covers ~44.4 ms at full RX rate: ~14.4 ms margin beyond a 30 ms
+ * poll, including scheduling/copy/parse delays. It cannot hold two 30 ms
+ * intervals; RxDrain discards partial commands and resynchronizes on overrun. */
+#define TUNING_RX_DMA_SIZE 512U
+#define TUNING_CMD_LINE_MAX 64U
+
+typedef struct {
+    uint32_t consumed;
+    uint16_t length;
+    bool discarding;
+    char line[TUNING_CMD_LINE_MAX];
+} TuningTelemetryRx;
+
+/** Drain a DMA snapshot in order. The two byte counts bracket the copy.
+ * Zero-initialize rx. Each line is valid only during its callback. */
+void TuningTelemetry_RxDrain(TuningTelemetryRx *rx,
+                             const uint8_t ring[TUNING_RX_DMA_SIZE],
+                             uint32_t before, uint32_t after,
+                             void (*on_line)(const char *));
+
 /** Initialize the dedicated tuning UART without enabling generic logs. */
 bool TuningTelemetry_Init(void);
 

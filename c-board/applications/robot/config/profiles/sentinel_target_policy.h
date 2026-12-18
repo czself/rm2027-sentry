@@ -6,8 +6,8 @@
  * 不改变电机控制、不发起通信、不复制 tracker。
  *
  * M2 验收：
- * - 合法敌方目标可接管云台；
- * - 未知 ID、本方 ID、TRACKING=0、超时、非法装甲板数量不接管；
+ * - 合法视觉目标可接管云台；
+ * - 未知 ID、本方 ID、TRACKING=0、超时、非法目标板数量不接管；
  * - 目标切换时锁定期足够长，不出现单周期大角度跳变；
  * - 拒绝原因可被上层诊断日志引用。
  */
@@ -46,7 +46,7 @@ typedef enum {
     SENTINEL_REJECT_NONFINITE       = (1U << 3),
     SENTINEL_REJECT_TOO_CLOSE       = (1U << 4),
     SENTINEL_REJECT_TOO_FAR         = (1U << 5),
-    SENTINEL_REJECT_INVALID_ARMORS  = (1U << 6),
+    SENTINEL_REJECT_INVALID_PANELS  = (1U << 6),
     SENTINEL_REJECT_TIMEOUT         = (1U << 7),
     SENTINEL_REJECT_SWITCH_LOCK     = (1U << 8),
 } SentinelRejectReason;
@@ -56,9 +56,9 @@ typedef enum {
  *============================================================================*/
 
 typedef struct {
-    bool enemy_only;
-    uint8_t min_armors_num;
-    uint8_t max_armors_num;
+    bool rival_only;
+    uint8_t min_panels_num;
+    uint8_t max_panels_num;
     float min_distance_m;
     float max_distance_m;
     uint8_t switch_lock_frames;

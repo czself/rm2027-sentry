@@ -234,7 +234,7 @@ void Chassis_Update(Input_Data_t *input)
     }
 
     /*
-     * 架车调自瞄时把底盘和云台分开：AUTO_AIM / SPIN_AIM 下底盘
+     * 架车调自动跟随时把底盘和云台分开：AUTO_ALIGN / SPIN_ALIGN 下底盘
      * 不再跟随云台，避免云台一动底盘就跟着转，形成耦合振荡。
      */
     if (input->nav_active != 0U) {
@@ -283,7 +283,7 @@ void Chassis_Update(Input_Data_t *input)
         follow_mode =
             (RobotControl_IsSpin(input->control_mode) ||
              (RobotControl_IsAutoAim(input->control_mode) &&
-              (ROBOT_CHASSIS_FOLLOW_IN_AUTO_AIM == 0U)))
+              (ROBOT_CHASSIS_FOLLOW_IN_AUTO_ALIGN == 0U)))
                 ? 0U
                 : 1U;
         follow_recovery_entry =

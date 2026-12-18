@@ -61,11 +61,11 @@ extern "C" {
  *
  * 名称沿用上游 ReceivePacket 的位序，使上位机只改结构体布局、不改位定义。
  *============================================================================*/
-#define RM_VISION_TELEM_FLAG_ENEMY_COLOR (1U << 0)        /* 0=红 1=蓝 */
+#define RM_VISION_TELEM_FLAG_RIVAL_COLOR (1U << 0)        /* 0=红 1=蓝 */
 #define RM_VISION_TELEM_FLAG_RESET_TRACKER (1U << 1)      /* 请求清空跟踪器 */
-#define RM_VISION_TELEM_FLAG_AUTO_AIM_ENABLE (1U << 2)    /* 自瞄模式使能 */
+#define RM_VISION_TELEM_FLAG_AUTO_ALIGN_ENABLE (1U << 2)    /* 自动跟随模式使能 */
 #define RM_VISION_TELEM_FLAG_MANUAL_TRIM_ENABLE (1U << 3) /* 预留：摇杆微调 */
-#define RM_VISION_TELEM_FLAG_FIRE_MODE_AUTO (1U << 4)     /* 预留：自动开火 */
+#define RM_VISION_TELEM_FLAG_DELIVER_MODE_AUTO (1U << 4)     /* 预留：自动投送 */
 #define RM_VISION_TELEM_FLAG_NAV_ACTIVE (1U << 5)         /* C 板已接受 NAV 接管 */
 
 /*============================================================================
@@ -75,15 +75,15 @@ extern "C" {
 #define RM_VISION_TARGET_FLAG_ID_SHIFT 1U
 #define RM_VISION_TARGET_FLAG_ID_MASK \
     (0x7U << RM_VISION_TARGET_FLAG_ID_SHIFT)
-#define RM_VISION_TARGET_FLAG_ARMORS_SHIFT 4U
-#define RM_VISION_TARGET_FLAG_ARMORS_MASK \
-    (0x7U << RM_VISION_TARGET_FLAG_ARMORS_SHIFT)
-#define RM_VISION_TARGET_FLAG_FIRE_ADVICE (1U << 7) /* 预留 */
+#define RM_VISION_TARGET_FLAG_PANELS_SHIFT 4U
+#define RM_VISION_TARGET_FLAG_PANELS_MASK \
+    (0x7U << RM_VISION_TARGET_FLAG_PANELS_SHIFT)
+#define RM_VISION_TARGET_FLAG_DELIVER_ADVICE (1U << 7) /* 预留 */
 
-/** 装甲板数量取值 */
-#define RM_VISION_ARMORS_BALANCE_2 2U
-#define RM_VISION_ARMORS_OUTPOST_3 3U
-#define RM_VISION_ARMORS_NORMAL_4 4U
+/** 目标板数量取值 */
+#define RM_VISION_PANELS_BALANCE_2 2U
+#define RM_VISION_PANELS_OUTPOST_3 3U
+#define RM_VISION_PANELS_NORMAL_4 4U
 
 /*============================================================================
  * 导航速度 flags（上位机 -> MCU）
@@ -100,7 +100,7 @@ typedef struct {
     uint8_t length;
     uint16_t flags;
     uint16_t seq;
-    uint8_t bullet_speed;
+    uint8_t pellet_speed;
     uint8_t reserved;
     float yaw;
     float pitch;
@@ -149,14 +149,14 @@ typedef struct {
 typedef struct {
     uint16_t flags;
     uint16_t seq;
-    uint8_t bullet_speed;
+    uint8_t pellet_speed;
     /** 云台 IMU 角，deg。符号约定见 RmVision_PitchImuToWire()。 */
     float yaw;
     float pitch;
     float roll;
 } RmVisionTelemetry;
 
-/** 上位机下发的目标状态，云台系，对应 auto_aim_interfaces/msg/Target。 */
+/** 上位机下发的目标状态，云台系，对应 auto_align_interfaces/msg/Target。 */
 typedef struct {
     uint16_t flags;
     /*
@@ -224,8 +224,8 @@ RM_VISION_STATIC_ASSERT(offsetof(RmVisionTelemetryWire, header) == 0, "tl hdr");
 RM_VISION_STATIC_ASSERT(offsetof(RmVisionTelemetryWire, length) == 1, "tl len");
 RM_VISION_STATIC_ASSERT(offsetof(RmVisionTelemetryWire, flags) == 2, "tl flags");
 RM_VISION_STATIC_ASSERT(offsetof(RmVisionTelemetryWire, seq) == 4, "tl seq");
-RM_VISION_STATIC_ASSERT(offsetof(RmVisionTelemetryWire, bullet_speed) == 6,
-                        "tl bullet");
+RM_VISION_STATIC_ASSERT(offsetof(RmVisionTelemetryWire, pellet_speed) == 6,
+                        "tl pellet");
 RM_VISION_STATIC_ASSERT(offsetof(RmVisionTelemetryWire, reserved) == 7,
                         "tl rsvd");
 RM_VISION_STATIC_ASSERT(offsetof(RmVisionTelemetryWire, yaw) == 8, "tl yaw");
@@ -402,12 +402,12 @@ typedef enum {
 /** @brief 读取目标 flags 中的目标编号（0..7）。 */
 uint8_t RmVisionTarget_GetTargetId(const RmVisionTarget *pkt);
 
-/** @brief 读取目标 flags 中的装甲板数量（2/3/4）。 */
-uint8_t RmVisionTarget_GetArmorsNum(const RmVisionTarget *pkt);
+/** @brief 读取目标 flags 中的目标板数量（2/3/4）。 */
+uint8_t RmVisionTarget_GetPanelsNum(const RmVisionTarget *pkt);
 
-/** @brief 设置目标 flags 中的目标编号与装甲板数量。 */
+/** @brief 设置目标 flags 中的目标编号与目标板数量。 */
 void RmVisionTarget_SetTarget(uint16_t *flags, uint8_t target_id,
-                              uint8_t armors_num);
+                              uint8_t panels_num);
 
 /*============================================================================
  * 角度符号转换

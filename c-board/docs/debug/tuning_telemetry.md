@@ -2,7 +2,7 @@
 
 更新日期：2026-11-16
 
-当前配置用于自瞄 Pitch 在线调参：`MINIMAL_DEBUG_ENABLE=0`、
+当前配置用于自动跟随 Pitch 在线调参：`MINIMAL_DEBUG_ENABLE=0`、
 `ROBOT_TUNING_TELEMETRY_ENABLE=1`。UART6 只输出 VOFA JustFloat，并从同一 UART
 接收 ASCII 调参命令，避免文本日志与二进制帧混流。
 
@@ -10,7 +10,7 @@ Pitch 遥测任务需要足够的嵌套快照栈空间，当前分配 768 words�
 256 words 会触发栈溢出，导致遥控失效；实板证据与修复记录见
 [VOFA Pitch 栈溢出排查](vofa_pitch_stack_overflow_20261116.md)。
 
-各速度、机械限位、PID 和发射射频的集中说明见
+各速度、机械限位、PID 和投送射频的集中说明见
 [机器人核心控制参数索引](../motor/control_parameter_reference.md)。
 
 ## 1. 通道 Getter 与开关
@@ -48,8 +48,8 @@ DAP 虚拟串口，选择它对应的 CDC 串口。
 | `PA kp ki kd` | `PA 100 0 0.5` | 设置 Pitch 角度环 PID |
 | `PS kp ki kd` | `PS 10 15 0` | 设置 Pitch 速度环 PID |
 | `PR` | `PR` | 清除 Pitch 角度、速度和电流环 PID 状态，不改增益 |
-| `PT degrees` | `PT 0.4` | 设置自瞄 Pitch 视觉中心 trim，单位 deg |
-| `YT degrees` | `YT -0.2` | 设置自瞄 Yaw 视觉中心 trim，单位 deg |
+| `PT degrees` | `PT 0.4` | 设置自动跟随 Pitch 视觉中心 trim，单位 deg |
+| `YT degrees` | `YT -0.2` | 设置自动跟随 Yaw 视觉中心 trim，单位 deg |
 
 每次最多处理一条完整命令。无效、超范围或超长命令会被丢弃；当前增益和 trim 会在
 VOFA 通道 31~38 回显，可据此确认命令是否生效。参数仅在 RAM 生效，掉电后恢复
@@ -63,8 +63,8 @@ VOFA 通道 31~38 回显，可据此确认命令是否生效。参数仅在 RAM 
 | ---: | --- |
 | 31~33 | Pitch 角度环 Kp、Ki、Kd |
 | 34~36 | Pitch 速度环 Kp、Ki、Kd |
-| 37 | 自瞄 Pitch trim，deg |
-| 38 | 自瞄 Yaw trim，deg |
+| 37 | 自动跟随 Pitch trim，deg |
+| 38 | 自动跟随 Yaw trim，deg |
 | 39 | 遥控链路在线：`0=offline, 1=online` |
 | 40 | 遥控数据有效：`0/1` |
 | 41 | failsafe 标志：`0/1` |
@@ -78,18 +78,18 @@ VOFA 通道 31~38 回显，可据此确认命令是否生效。参数仅在 RAM 
 | 49 | 安全原因位掩码：`1=NOT_READY, 2=INPUT_OFFLINE, 4=EMERGENCY_STOP, 8=TASK_UNHEALTHY, 16=INVALID_INPUT, 32=DEVICE_UNHEALTHY, 64=OPERATOR_DISARMED, 128=REARM_REQUIRED` |
 | 50~53 | 左 X、左 Y、右 X、右 Y 归一化值，范围 `[-1, 1]` |
 
-Pitch 调试时建议保持目标有效、云台处于自瞄角度接管状态，先记录初始数据，再逐步改
+Pitch 调试时建议保持目标有效、云台处于自动跟随角度接管状态，先记录初始数据，再逐步改
 角度环与速度环参数。通道 11、19 到 ±1 表示对应 PID 输出饱和；通道 16 长期顶住积分限幅
 时，应处理重力前馈/机械负载，避免继续单纯提高角度环增益。
 
 UART 配置位于 `applications/robot/config/robot_config.h`。VT 后端占用 UART6，
 编译期互斥检查会禁止 VT 与当前调参任务同时启用。
 
-## 2. 发射与电机 Getter
+## 2. 投送与电机 Getter
 
-DJI 电机通道只读取设备层的 `DJIMotorTuningSnapshot`，不包含任何发射状态。发射状态机
+DJI 电机通道只读取设备层的 `DJIMotorTuningSnapshot`，不包含任何投送状态。投送状态机
 由 `GetShootStateChannels()` 单独输出。因此后续底盘 M3508 也可以复用速度电机字段，
-不会依赖 Shoot 模块。
+不会依赖 Deliver 模块。
 
 ### 2.1 摩擦轮的 11 个通道
 
@@ -118,22 +118,22 @@ DJI 电机通道只读取设备层的 `DJIMotorTuningSnapshot`，不包含任何
 是位置 PID 实际采用的多圈角反馈；速度模式下未执行角度环，3、5~9 输出 0，通道 4 保留
 原始累计编码器角。每帧共 80 字节。
 
-### 2.3 发射状态的 15 个通道
+### 2.3 投送状态的 15 个通道
 
-字段顺序与[发射状态字段 CSV](shoot_state_tuning_fields.csv)一致：
+字段顺序与[投送状态字段 CSV](deliver_state_tuning_fields.csv)一致：
 
 | 通道 | 名称 | 说明 |
 | ---: | --- | --- |
 | 0 | `time_ms` | 系统时间，ms |
-| 1 | `input_fire_mode` | 执行层实际收到的模式：`0=DISABLED, 1=SINGLE, 2=CONTINUOUS` |
-| 2 | `fire_trigger_down` | 执行层实际收到的 SD 稳定电平 |
-| 3 | `fire_trigger_pressed` | 遥控适配器产生的一帧上拨边沿，仅作诊断 |
+| 1 | `input_deliver_mode` | 执行层实际收到的模式：`0=DISABLED, 1=SINGLE, 2=CONTINUOUS` |
+| 2 | `deliver_trigger_down` | 执行层实际收到的 SD 稳定电平 |
+| 3 | `deliver_trigger_pressed` | 遥控适配器产生的一帧上拨边沿，仅作诊断 |
 | 4 | `single_trigger_consumed` | 当前 SD 上位是否已经消费，回到下位或离开单发模式时清零 |
 | 5 | `single_trigger_activation_count` | 执行层累计识别到的单发扳机次数 |
-| 6 | `shoot_state` | `0=OFF, 1=FRICTION_ON, 2=SINGLE, 3=CONTINUOUS` |
+| 6 | `deliver_state` | `0=OFF, 1=FRICTION_ON, 2=SINGLE, 3=CONTINUOUS` |
 | 7 | `friction_ready` | 双轮误差进入稳定窗口后置 1 |
 | 8 | `single_active` | 单发位置动作正在执行 |
-| 9 | `pending_shots` | 待执行单发请求数 |
+| 9 | `pending_deliveries` | 待执行单发请求数 |
 | 10 | `single_start_count` | Loader 累计开始执行的单发次数 |
 | 11 | `single_timeout_count` | 单发累计超时次数 |
 | 12 | `loader_jam_state` | `0=IDLE, 1=REVERSING, 2=LOCKED` |
@@ -144,7 +144,7 @@ DJI 电机通道只读取设备层的 `DJIMotorTuningSnapshot`，不包含任何
 根据通道 2 的稳定电平维护通道 4 的消费锁存。SD 保持上位只产生一次请求，回到下位后
 才能再次触发；在 SD 已经上位时切入单发模式，也会产生一次请求。
 
-### 2.4 当前发射基线与上机顺序
+### 2.4 当前投送基线与上机顺序
 
 摩擦轮 M3508 为直驱，不使用任何减速比。当前目标 `-523.5988 rad/s` 等于 `-5000 rpm`；
 右轮通过电机反向配置得到相反的实际转向。速度环基线为 `Kp=47.74648`、`Ki=0`、
@@ -162,8 +162,8 @@ Loader 是 M2006 P36。八槽拨盘每发输出轴转过 45°，对应电机侧 
 扳机最多恢复两次，第三次锁止 Loader。松开 SD 后解除本轮锁止，累计故障计数不清零。
 
 当前入口先验证单发状态链路：SC 中位后等待 `friction_ready=1`，将 SD 从下位拨到上位，
-确认 `fire_trigger_down` 和 `single_trigger_consumed` 变为 1、
-`single_trigger_activation_count` 增加一次，随后 `shoot_state=2` 且
+确认 `deliver_trigger_down` 和 `single_trigger_consumed` 变为 1、
+`single_trigger_activation_count` 增加一次，随后 `deliver_state=2` 且
 `single_start_count` 增加一次。SD 保持上位时计数不得继续增加；回到下位后再次上拨，计数
 才应再次增加。状态链路确认后，将入口切到 `GetLoaderChannels()`，验证单发进入
 `outer_loop=4`、电机侧目标累计推进 1620°，再调位置串级 PID。

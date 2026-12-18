@@ -1,6 +1,6 @@
 # =============================================================================
 # @file tests/firmware/hero/integrated_demo/CMakeLists.txt
-# @brief 综合演示固件（麦轮底盘 + 云台 + 英雄射击）
+# @brief 综合演示固件（麦轮底盘 + 云台 + 英雄投送）
 # @project RM2026
 # @author YZ-Control/myself
 # @version 1.0.0

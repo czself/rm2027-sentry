@@ -4,7 +4,7 @@
  * @date 2026-12-02
  *
  * 入口条件（全部满足）：
- * - 遥控 SB 中位，即 ROBOT_CONTROL_AUTO_AIM（哨兵自瞄 + 底盘自主）；
+ * - 遥控 SB 中位，即 ROBOT_CONTROL_AUTO_ALIGN（哨兵自动跟随 + 底盘自主）；
  * - SA 在使能位（operator_enable_request=1）；
  * - 遥控链路在线、数据有效、无急停；
  * - 左摇杆与旋转意图都在死区内（操作者未接管）；

@@ -2,7 +2,7 @@
 /**
  ******************************************************************************
  * @file           : main.c
- * @brief          : Infantry omni demo (omni chassis + gimbal + shooter, ET08)
+ * @brief          : Infantry omni demo (omni chassis + gimbal + delivery, ET08)
  ******************************************************************************
  * @attention
  *
@@ -17,7 +17,7 @@
  *
  * CAN mapping:
  * - Chassis motors: CAN1 (M3508)
- * - Shooter motors: CAN2 (friction 1/2, loader 6)
+ * - Delivery motors: CAN2 (friction 1/2, loader 6)
  * - Gimbal: yaw CAN1 id1, pitch CAN2 id1
  ******************************************************************************
  */
@@ -65,7 +65,7 @@
 #define SBUS_BAUDRATE 100000U
 #define SBUS_ONLINE_TIMEOUT_MS 1000U
 
-// ---------------- Shooter motors (CAN2) ----------------
+// ---------------- Delivery motors (CAN2) ----------------
 #define FRICTION_MOTOR_COUNT 2U
 static const uint8_t FRICTION_CAN_IDS[FRICTION_MOTOR_COUNT] = {1U, 2U};
 #define LOADER_CAN_ID 6U
@@ -90,7 +90,7 @@ static const uint8_t FRICTION_CAN_IDS[FRICTION_MOTOR_COUNT] = {1U, 2U};
 #define LOADER_ANGLE_FEEDBACK_SIGN (1)
 #define LOADER_SINGLE_SPEED (LOADER_DIRECTION_SIGN * 7000.0f)
 
-#define SHOOT_INTERVAL_MS 2000U
+#define DELIVER_INTERVAL_MS 2000U
 #define LOADER_CONTINUOUS_SPEED (LOADER_DIRECTION_SIGN * 20000.0f)
 
 #define LOADER_ANGLE_KP_BASE 3.5f
@@ -213,12 +213,12 @@ static uint32_t sb_last_change_ms = 0U;
 static uint8_t single_last_pos = ET08_SWITCH_POS_MID;
 static uint32_t single_last_change_ms = 0U;
 static uint8_t sb_down_armed = 1U;
-static uint8_t pending_shots = 0;
+static uint8_t pending_deliveries = 0;
 static uint8_t loader_initialized = 0;
-static uint8_t single_shot_active = 0;
-static float single_shot_start_angle = 0.0f;
+static uint8_t single_delivery_active = 0;
+static float single_delivery_start_angle = 0.0f;
 static float loader_target_angle = 0.0f;
-static uint32_t last_shot_tick = 0;
+static uint32_t last_delivery_tick = 0;
 static uint32_t last_step_tick = 0;
 static uint8_t loader_pid_boosted = 0;
 static float loader_speed_cmd = 0.0f;
@@ -254,7 +254,7 @@ static void Et08SbusInit(UART_HandleTypeDef *uart_handle);
 static uint8_t Et08InputValid(void);
 static void EnsureFrictionMotorsReady(void);
 static void EnsureLoaderMotorReady(void);
-static void ApplyLoaderPidProfile(uint8_t single_shot_boost);
+static void ApplyLoaderPidProfile(uint8_t single_delivery_boost);
 static void GimbalMotorsInit(void);
 static float ClampFloat(float value, float min, float max);
 static void SetAllMotorsZero(void);
@@ -463,13 +463,13 @@ static void EnsureLoaderMotorReady(void)
     }
 }
 
-static void ApplyLoaderPidProfile(uint8_t single_shot_boost)
+static void ApplyLoaderPidProfile(uint8_t single_delivery_boost)
 {
     if (loader_motor == NULL) {
         return;
     }
 
-    if (single_shot_boost && !loader_pid_boosted) {
+    if (single_delivery_boost && !loader_pid_boosted) {
         loader_motor->motor_controller.angle_PID.Kp = LOADER_ANGLE_KP_BOOST;
         loader_motor->motor_controller.angle_PID.Kd = LOADER_ANGLE_KD_BOOST;
         loader_motor->motor_controller.angle_PID.MaxOut = LOADER_ANGLE_MAXOUT_BOOST;
@@ -480,7 +480,7 @@ static void ApplyLoaderPidProfile(uint8_t single_shot_boost)
 
         loader_motor->motor_controller.current_PID.MaxOut = LOADER_CURRENT_MAXOUT_BOOST;
         loader_pid_boosted = 1;
-    } else if (!single_shot_boost && loader_pid_boosted) {
+    } else if (!single_delivery_boost && loader_pid_boosted) {
         loader_motor->motor_controller.angle_PID.Kp = LOADER_ANGLE_KP_BASE;
         loader_motor->motor_controller.angle_PID.Kd = LOADER_ANGLE_KD_BASE;
         loader_motor->motor_controller.angle_PID.MaxOut = LOADER_ANGLE_MAXOUT_BASE;
@@ -557,7 +557,7 @@ static void ProcessShootRemote(void)
         friction_enabled = 0;
         loader_enabled = 0;
         loader_continuous = 0;
-        pending_shots = 0;
+        pending_deliveries = 0;
         return;
     }
 
@@ -583,7 +583,7 @@ static void ProcessShootRemote(void)
     loader_enabled = friction_enabled && (sb_pos != ET08_SWITCH_POS_MID);
 
     if (!loader_enabled) {
-        pending_shots = 0;
+        pending_deliveries = 0;
         sb_last_pos = sb_pos;
         loader_enabled_last = 0;
         sb_down_armed = 1U;
@@ -591,9 +591,9 @@ static void ProcessShootRemote(void)
     }
 
     if (!loader_enabled_last && sb_pos == ET08_SWITCH_POS_DOWN) {
-        pending_shots = 1;
-        last_shot_tick = now;
-        last_step_tick = last_shot_tick - SHOOT_INTERVAL_MS;
+        pending_deliveries = 1;
+        last_delivery_tick = now;
+        last_step_tick = last_delivery_tick - DELIVER_INTERVAL_MS;
         sb_last_pos = sb_pos;
         sb_last_change_ms = now;
         loader_enabled_last = 1;
@@ -609,12 +609,12 @@ static void ProcessShootRemote(void)
         if ((now - sb_last_change_ms) >= SB_SWITCH_DEBOUNCE_MS) {
             sb_last_change_ms = now;
             if (sb_pos == ET08_SWITCH_POS_DOWN && sb_down_armed) {
-                pending_shots = 1;
-                last_shot_tick = now;
-                last_step_tick = last_shot_tick - SHOOT_INTERVAL_MS;
+                pending_deliveries = 1;
+                last_delivery_tick = now;
+                last_step_tick = last_delivery_tick - DELIVER_INTERVAL_MS;
                 sb_down_armed = 0U;
             } else if (sb_pos == ET08_SWITCH_POS_UP) {
-                pending_shots = 0;
+                pending_deliveries = 0;
             }
             sb_last_pos = sb_pos;
         }
@@ -682,18 +682,18 @@ static void UpdateLoaderControl(void)
         if (loader_motor != NULL) {
             DJIMotorStop(loader_motor);
         }
-        pending_shots = 0;
+        pending_deliveries = 0;
         loader_initialized = 0;
-        single_shot_active = 0;
+        single_delivery_active = 0;
         loader_speed_cmd = 0.0f;
         loader_speed_tick = now;
         ApplyLoaderPidProfile(0);
         return;
     }
     if (loader_continuous) {
-        pending_shots = 0;
+        pending_deliveries = 0;
         loader_initialized = 0;
-        single_shot_active = 0;
+        single_delivery_active = 0;
         ApplyLoaderPidProfile(0);
         if (!loader_continuous_last) {
             loader_speed_cmd = 0.0f;
@@ -728,38 +728,38 @@ static void UpdateLoaderControl(void)
 
     if (!loader_initialized) {
         loader_target_angle = ClampFloat(loader_motor->measure.total_angle, LOADER_ANGLE_MIN, LOADER_ANGLE_MAX);
-        if (pending_shots > 0) {
-            last_step_tick = now - SHOOT_INTERVAL_MS;
+        if (pending_deliveries > 0) {
+            last_step_tick = now - DELIVER_INTERVAL_MS;
         } else {
             last_step_tick = now;
         }
         loader_initialized = 1;
     }
 
-    if (pending_shots == 0 && sb_pos == ET08_SWITCH_POS_DOWN && sb_down_armed) {
-        pending_shots = 1;
-        last_shot_tick = now;
-        last_step_tick = now - SHOOT_INTERVAL_MS;
+    if (pending_deliveries == 0 && sb_pos == ET08_SWITCH_POS_DOWN && sb_down_armed) {
+        pending_deliveries = 1;
+        last_delivery_tick = now;
+        last_step_tick = now - DELIVER_INTERVAL_MS;
         sb_down_armed = 0U;
     }
 
-    if (pending_shots > 0 && !single_shot_active) {
+    if (pending_deliveries > 0 && !single_delivery_active) {
         loader_target_angle += LOADER_SINGLE_DIRECTION_SIGN * LOADER_ANGLE_STEP_DEG;
         loader_target_angle = ClampFloat(loader_target_angle, LOADER_ANGLE_MIN, LOADER_ANGLE_MAX);
-        pending_shots -= 1U;
-        single_shot_active = 1;
-        single_shot_start_angle = loader_motor->measure.total_angle;
+        pending_deliveries -= 1U;
+        single_delivery_active = 1;
+        single_delivery_start_angle = loader_motor->measure.total_angle;
         last_step_tick = now;
-    } else if (pending_shots == 0 && !single_shot_active) {
+    } else if (pending_deliveries == 0 && !single_delivery_active) {
         DJIMotorStop(loader_motor);
         ApplyLoaderPidProfile(0);
         return;
     }
 
-    if (single_shot_active) {
-        float delta = fabsf(loader_motor->measure.total_angle - single_shot_start_angle);
+    if (single_delivery_active) {
+        float delta = fabsf(loader_motor->measure.total_angle - single_delivery_start_angle);
         if (delta >= LOADER_ANGLE_STEP_DEG) {
-            single_shot_active = 0;
+            single_delivery_active = 0;
             DJIMotorStop(loader_motor);
             ApplyLoaderPidProfile(0);
             return;

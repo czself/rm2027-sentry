@@ -17,6 +17,6 @@
 13. `pitch_target_angle`
 14. `loader_ref`
 15. `loader_fdb`
-16. `shoot_state`
+16. `deliver_state`
 
 协议：16个`float`小端连续输出，帧尾固定`00 00 80 7F`。

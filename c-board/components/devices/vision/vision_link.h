@@ -64,14 +64,14 @@ void RmVisionLink_Update(uint32_t now_ms,
                          float pitch_deg,
                          float roll_deg);
 
-/** @brief 自瞄模式电平，写入遥测 flags 的 AUTO_AIM_ENABLE 位。 */
+/** @brief 自动跟随模式电平，写入遥测 flags 的 AUTO_ALIGN_ENABLE 位。 */
 void RmVisionLink_SetAutoAim(bool enabled);
 
-/** @brief 敌方颜色，0=红 1=蓝。 */
+/** @brief 目标颜色，0=红 1=蓝。 */
 void RmVisionLink_SetEnemyColor(uint8_t color);
 
-/** @brief 弹速，m/s。 */
-void RmVisionLink_SetBulletSpeed(uint8_t speed_mps);
+/** @brief 投送速度，m/s。 */
+void RmVisionLink_SetPelletSpeed(uint8_t speed_mps);
 
 /**
  * @brief 请求上位机复位跟踪器。
@@ -83,7 +83,7 @@ void RmVisionLink_RequestTrackerReset(void);
 /**
  * @brief 视觉对端是否在线。
  *
- * 只表示守护窗口内收到了 CRC/长度合法的目标帧，与自瞄开关、TRACKING
+ * 只表示守护窗口内收到了 CRC/长度合法的目标帧，与自动跟随开关、TRACKING
  * 标志和目标浮点值是否可用无关。目标是否能接管云台请使用
  * RmVisionLink_HasTarget()。
  *
@@ -100,13 +100,13 @@ bool RmVisionLink_GetTelemetry(RmVisionTelemetry *out);
 /**
  * @brief 是否可以把视觉目标用于云台控制。
  *
- * 四个条件同时成立才为真：链路在线、自瞄已开启、跟踪器 TRACKING=1、
+ * 四个条件同时成立才为真：链路在线、自动跟随已开启、跟踪器 TRACKING=1、
  * 浮点状态有限。任一不满足都返回 false，调用方应退回手动控制。
  */
 bool RmVisionLink_HasTarget(void);
 
 /**
- * @brief 取最近一帧自瞄开启时接收的有限值目标副本。
+ * @brief 取最近一帧自动跟随开启时接收的有限值目标副本。
  * @note TRACKING=0 的帧也会保留，但调用方必须先检查 RmVisionLink_HasTarget()。
  */
 bool RmVisionLink_GetTarget(RmVisionTarget *out);
@@ -129,7 +129,7 @@ typedef struct {
     uint32_t crc_errors;       /* CRC 失败次数 */
     uint32_t format_errors;    /* 帧头对但长度不符的次数 */
     uint32_t resync_bytes;     /* 重同步丢弃的字节数 */
-    uint32_t rejected_not_armed;  /* 自瞄未开启时丢弃的目标帧 */
+    uint32_t rejected_not_armed;  /* 自动跟随未开启时丢弃的目标帧 */
     uint32_t rejected_nonfinite;  /* 含 NaN/Inf 被丢弃的目标帧 */
     uint32_t tx_frames;        /* 成功发出的遥测帧 */
     uint32_t tx_dropped;       /* 串口忙或姿态非有限而丢弃的遥测帧 */
@@ -137,7 +137,7 @@ typedef struct {
     uint32_t nav_frames;       /* 通过校验且浮点有限的导航速度帧 */
     uint32_t nav_nonfinite;    /* 含 NaN/Inf 被丢弃的导航速度帧 */
     uint8_t last_target_id;
-    uint8_t last_armors_num;
+    uint8_t last_panels_num;
 } RmVisionLinkStats;
 
 bool RmVisionLink_GetStats(RmVisionLinkStats *out);

@@ -122,7 +122,7 @@ static void MapSelectedRemote(const RemoteControlState &state,
     data.operator_arm_event =
         (state.buttons_released & REMOTE_BUTTON_PAUSE) != 0U ? 1U : 0U;
     data.control_mode = ROBOT_CONTROL_FOLLOW;
-    data.fire_mode = ROBOT_FIRE_DISABLED;
+    data.deliver_mode = ROBOT_DELIVER_DISABLED;
 
     float speed = VT_CHASSIS_BASE_INTENT;
     if ((state.keys_down & VT_KEY_SHIFT) != 0U) {
@@ -185,7 +185,7 @@ static void MapSelectedRemote(const RemoteControlState &state,
             ? 1U
             : 0U;
     data.control_mode = ROBOT_CONTROL_FOLLOW;
-    data.fire_mode = ROBOT_FIRE_DISABLED;
+    data.deliver_mode = ROBOT_DELIVER_DISABLED;
     if (data.operator_enable_request != 0U) {
         data.chassis_x_intent = -ApplyAxisDeadband(
             state.axis_normalized[REMOTE_AXIS_LEFT_X]);

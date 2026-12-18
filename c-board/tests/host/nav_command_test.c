@@ -63,7 +63,7 @@ static void Step(NavCommandState *state, const Input_Data_t *in,
 static void Test_EngageAndClamp(void)
 {
     NavCommandState state;
-    Input_Data_t in = MakeInput(ROBOT_CONTROL_AUTO_AIM);
+    Input_Data_t in = MakeInput(ROBOT_CONTROL_AUTO_ALIGN);
     Input_Data_t out;
     RmVisionNav nav = MakeNav(0.4f, -0.3f, 0.5f);
 
@@ -108,7 +108,7 @@ static void Test_WrongModeRejected(void)
 static void Test_HostDisableRejected(void)
 {
     NavCommandState state;
-    Input_Data_t in = MakeInput(ROBOT_CONTROL_AUTO_AIM);
+    Input_Data_t in = MakeInput(ROBOT_CONTROL_AUTO_ALIGN);
     Input_Data_t out;
     RmVisionNav nav = MakeNav(0.2f, 0.0f, 0.0f);
 
@@ -122,7 +122,7 @@ static void Test_HostDisableRejected(void)
 static void Test_StaleFrameRejected(void)
 {
     NavCommandState state;
-    Input_Data_t in = MakeInput(ROBOT_CONTROL_AUTO_AIM);
+    Input_Data_t in = MakeInput(ROBOT_CONTROL_AUTO_ALIGN);
     Input_Data_t out;
     RmVisionNav nav = MakeNav(0.2f, 0.0f, 0.0f);
 
@@ -135,7 +135,7 @@ static void Test_StaleFrameRejected(void)
 static void Test_StickOverrideLatchesUntilReselect(void)
 {
     NavCommandState state;
-    Input_Data_t in = MakeInput(ROBOT_CONTROL_AUTO_AIM);
+    Input_Data_t in = MakeInput(ROBOT_CONTROL_AUTO_ALIGN);
     Input_Data_t out;
     RmVisionNav nav = MakeNav(0.2f, 0.0f, 0.0f);
 
@@ -163,7 +163,7 @@ static void Test_StickOverrideLatchesUntilReselect(void)
     CHECK(out.nav_active == 0U, "no NAV outside middle");
 
     /* 回到中位并重新满足条件：去抖后重新接管 */
-    in.control_mode = ROBOT_CONTROL_AUTO_AIM;
+    in.control_mode = ROBOT_CONTROL_AUTO_ALIGN;
     Step(&state, &in, &nav, true, 1500U, &out);
     Step(&state, &in, &nav, true, 1580U, &out);
     CHECK(out.nav_active == 1U, "re-select middle re-engages");
@@ -172,7 +172,7 @@ static void Test_StickOverrideLatchesUntilReselect(void)
 static void Test_SafetyInputsRejected(void)
 {
     NavCommandState state;
-    Input_Data_t in = MakeInput(ROBOT_CONTROL_AUTO_AIM);
+    Input_Data_t in = MakeInput(ROBOT_CONTROL_AUTO_ALIGN);
     Input_Data_t out;
     RmVisionNav nav = MakeNav(0.2f, 0.0f, 0.0f);
 
@@ -183,14 +183,14 @@ static void Test_SafetyInputsRejected(void)
     CHECK(out.nav_active == 0U, "emergency stop rejected");
 
     NavCommand_Reset(&state);
-    in = MakeInput(ROBOT_CONTROL_AUTO_AIM);
+    in = MakeInput(ROBOT_CONTROL_AUTO_ALIGN);
     in.operator_enable_request = 0U;
     Step(&state, &in, &nav, true, 1000U, &out);
     Step(&state, &in, &nav, true, 1100U, &out);
     CHECK(out.nav_active == 0U, "SA not enabled rejected");
 
     NavCommand_Reset(&state);
-    in = MakeInput(ROBOT_CONTROL_AUTO_AIM);
+    in = MakeInput(ROBOT_CONTROL_AUTO_ALIGN);
     in.online = 0U;
     Step(&state, &in, &nav, true, 1000U, &out);
     Step(&state, &in, &nav, true, 1100U, &out);
@@ -200,7 +200,7 @@ static void Test_SafetyInputsRejected(void)
 static void Test_NullOutputsSafe(void)
 {
     NavCommandState state;
-    Input_Data_t in = MakeInput(ROBOT_CONTROL_AUTO_AIM);
+    Input_Data_t in = MakeInput(ROBOT_CONTROL_AUTO_ALIGN);
     RmVisionNav nav = MakeNav(0.2f, 0.0f, 0.0f);
 
     NavCommand_Reset(&state);

@@ -53,7 +53,7 @@ AMCL 和 GICP 不能同时发布 `map -> odom`。任何时刻只能有一个全�
 
 - `0xA6` 导航帧：`vx/vy/wz`，小端，CRC-16/MCRF4XX，整帧 20 字节；
 - C 板以 100 ms 判断导航帧新鲜度；
-- SB 必须处于 `ROBOT_CONTROL_AUTO_AIM`，SA 必须使能；
+- SB 必须处于 `ROBOT_CONTROL_AUTO_ALIGN`，SA 必须使能；
 - 摇杆接管、串口超时、急停等条件失效时立即退出并锁存；
 - 退出锁存后必须将 SB 拨离中位再回中位，才允许重新接管；
 - 遥测 `0x5A` flags bit5 反馈 `NAV_ACTIVE`；
@@ -80,16 +80,16 @@ AMCL 和 GICP 不能同时发布 `map -> odom`。任何时刻只能有一个全�
 | `~/nav2027-native-20261201` | 原生 Gazebo/Nav2 仿真、北极熊参考包、地图和验证工具 |
 | `~/nav2027_real` | 真机走廊导航、2D AMCL、3D GICP、地图处理工具 |
 | `~/livox_ws` | Livox 驱动和 Point-LIO 工作空间 |
-| `~/ros_ws` | 自瞄、`rm_serial_driver` 和视觉相关 ROS 包 |
+| `~/ros_ws` | 自动跟随、`rm_serial_driver` 和视觉相关 ROS 包 |
 
 2026-12-07 检查到的运行状态：
 
-- `auto_aim.service` 正在运行；
+- `auto_align.service` 正在运行；
 - `rm_serial_driver` 正在运行；
 - 当前没有发现 Point-LIO、small_gicp、Nav2 或 collision_monitor 进程；
 - ROS 现场存在 `/cmd_vel` 和 `/nav_active` 话题；
 - 运行中的串口驱动参数为 `nav_enable=true`、`nav_rate_hz=50.0`、`nav_cmd_timeout=0.25`；
-- `/dev/ttyUSB0` 由自瞄服务中的 `rm_serial_driver` 占用，不能再启动第二个串口驱动实例。
+- `/dev/ttyUSB0` 由自动跟随服务中的 `rm_serial_driver` 占用，不能再启动第二个串口驱动实例。
 
 因此，远端代码已经准备好导航链路，但当前开机状态不是“导航已启动”，而是“视觉和串口服务已启动，等待导航栈接入”。
 
@@ -98,7 +98,7 @@ AMCL 和 GICP 不能同时发布 `map -> odom`。任何时刻只能有一个全�
 | 项目 | 北极熊参考链 | `nav2027-native-20261201` 当前仿真 | `nav2027_real` 真机链 | 对 RM2027 的意义 |
 | --- | --- | --- | --- | --- |
 | 时间 | 仿真入口使用仿真时钟 | 原生入口使用 `use_sim_time=true` | 真机全部使用 `use_sim_time=false` | 仿真和真机不能共用一套时间参数 |
-| ROS 隔离 | 按入口配置 | `run-native.sh` 使用 domain 129；容器入口文档还保留 domain 28 | domain 0，`ROS_LOCALHOST_ONLY=1` 与自瞄服务一致 | 启动时必须明确入口，不能混用 domain |
+| ROS 隔离 | 按入口配置 | `run-native.sh` 使用 domain 129；容器入口文档还保留 domain 28 | domain 0，`ROS_LOCALHOST_ONLY=1` 与自动跟随服务一致 | 启动时必须明确入口，不能混用 domain |
 | 传感器前端 | Point-LIO、loam_interface、扫描生成、地形分析 | Gazebo 点云/IMU 插件 + Point-LIO 参考链 | Livox Mid-360 + Point-LIO + C++ 去畸变点云 | 真机应优先复用远端 `cloud_registered_body` |
 | 全局定位 | 参考链保留 GICP/先验地图路线 | 旧仿真入口的主流程以二维扫描/AMCL 为主；GICP 作为源码和备选链 | 3D 入口由 small_gicp 发布 `map -> odom`；2D 入口由 AMCL 发布 | 3D 和 AMCL 必须互斥 |
 | 地图 | 点云先验、二维地图、地形地图 | Gazebo 场地和先验地图 | 3D PCD 清理后射线投影出 2D costmap 地图 | 3D 地图不等于 Nav2 直接使用三维规划 |
@@ -304,7 +304,7 @@ controller_server -> velocity_smoother -> cmd_vel_smoothed
 2. 确认 3D 地图原点、机器人开机位置和 GICP 初始姿态的关系。
 3. 用 RViz/TF 证明只有一个 `map -> odom` 发布者。
 4. 在不发送运动命令的情况下确认 `/cloud_registered_body`、`/cloud_registered_odom` 和 `/scan` 的 frame_id、时间戳和频率。
-5. 保持 `auto_aim.service` 只启动一个 `rm_serial_driver`；导航栈接入时复用该节点，不要另开串口。
+5. 保持 `auto_align.service` 只启动一个 `rm_serial_driver`；导航栈接入时复用该节点，不要另开串口。
 
 ### P1：基线通过后处理
 
@@ -327,7 +327,7 @@ controller_server -> velocity_smoother -> cmd_vel_smoothed
 - 不要把倒装 `roll=pi` 同时写入静态 TF 和 Point-LIO 的工厂 `extrinsic_R`。
 - 不要在定位误差未确认前靠增大 PID 增益“修正”位置问题。
 - 不要把 Gazebo 的成功停车误差当作真实底盘精度。
-- 不要在 `auto_aim.service` 已占用 `/dev/ttyUSB0` 时再启动第二个 `rm_serial_driver`。
+- 不要在 `auto_align.service` 已占用 `/dev/ttyUSB0` 时再启动第二个 `rm_serial_driver`。
 - 不要直接把北极熊整套启动脚本覆盖到 RM2027；应保留 RM2027 的串口协议、C 板仲裁、坐标约定和急停链路。
 - 不要在确认安全条件前向实车发送非零 `/cmd_vel`。
 

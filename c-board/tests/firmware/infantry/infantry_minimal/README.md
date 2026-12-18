@@ -11,7 +11,7 @@ applications/robot
   command -> 编译期单一遥控后端、统一状态与机器人语义映射
   chassis -> 麦轮运动与底盘跟随控制
   gimbal  -> 云台偏航/俯仰控制
-  shoot   -> 摩擦轮与拨弹控制
+  deliver   -> 摩擦轮与供料控制
   referee -> 只读裁判系统联锁
 ```
 

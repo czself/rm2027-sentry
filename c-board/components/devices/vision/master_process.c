@@ -17,11 +17,11 @@ static Vision_Recv_s recv_data;
 static Vision_Send_s send_data;
 static DaemonInstance *vision_daemon_instance;
 
-void VisionSetFlag(Enemy_Color_e enemy_color, Work_Mode_e work_mode, Bullet_Speed_e bullet_speed)
+void VisionSetFlag(Rival_Color_e rival_color, Work_Mode_e work_mode, Pellet_Speed_e pellet_speed)
 {
-    send_data.enemy_color = enemy_color;
+    send_data.rival_color = rival_color;
     send_data.work_mode = work_mode;
-    send_data.bullet_speed = bullet_speed;
+    send_data.pellet_speed = pellet_speed;
 }
 
 void VisionSetAltitude(float yaw, float pitch, float roll)

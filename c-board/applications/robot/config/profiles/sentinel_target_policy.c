@@ -14,21 +14,21 @@
  * 编译期不变量
  *============================================================================*/
 
-#if SENTINEL_AUTO_AIM_ENABLED != 1U
-#error "SENTINEL_AUTO_AIM_ENABLED must be 1 for target policy"
+#if SENTINEL_AUTO_ALIGN_ENABLED != 1U
+#error "SENTINEL_AUTO_ALIGN_ENABLED must be 1 for target policy"
 #endif
 
 /*============================================================================
- * 友方/敌方判定
+ * 友方/目标判定
  *
  * 新协议 ID 0-7，红蓝双方通过上位机颜色通信标识。
  * 当前阶段（无裁判颜色）使用简化规则：
- *   - 英雄 1、步兵 3/4/5、哨兵 6 视为可能敌方（由 TRACKING 进一步筛选）
+ *   - 英雄 1、步兵 3/4/5、哨兵 6 视为可能目标（由 TRACKING 进一步筛选）
  *   - 前哨站 0、工程 2 在任何情况下都不接管
  *   - 基地 7 仅在基地攻防模式下可接管（后续扩展）
  *============================================================================*/
 
-static bool SentinelTargetPolicy_IsHostile(RmVisionTargetId id)
+static bool SentinelTargetPolicy_IsRival(RmVisionTargetId id)
 {
     switch (id) {
     case RM_VISION_TARGET_HERO:
@@ -83,7 +83,7 @@ SentinelTargetDecision SentinelTargetPolicy_Evaluate(
     RmVisionTargetId target_id;
     bool tracking;
     bool is_new_frame;
-    uint8_t armors_num;
+    uint8_t panels_num;
     float distance;
 
     if (state == NULL || config == NULL) {
@@ -112,7 +112,7 @@ SentinelTargetDecision SentinelTargetPolicy_Evaluate(
 
     target_id  = (RmVisionTargetId)RmVisionTarget_GetTargetId(target);
     tracking   = (target->flags & RM_VISION_TARGET_FLAG_TRACKING) != 0U;
-    armors_num = RmVisionTarget_GetArmorsNum(target);
+    panels_num = RmVisionTarget_GetPanelsNum(target);
 
     /*
      * 判定是否是新的一帧：上游每收到一帧就递增 seq，而控制层可能在同一帧
@@ -144,15 +144,15 @@ SentinelTargetDecision SentinelTargetPolicy_Evaluate(
     }
 
     /* 3. 本方 ID（友方不攻击） */
-    if (config->enemy_only && !SentinelTargetPolicy_IsHostile(target_id)) {
+    if (config->rival_only && !SentinelTargetPolicy_IsRival(target_id)) {
         reject |= SENTINEL_REJECT_FRIENDLY_ID;
         goto reject;
     }
 
-    /* 4. 装甲板数量非法 */
-    if (armors_num < config->min_armors_num ||
-        armors_num > config->max_armors_num) {
-        reject |= SENTINEL_REJECT_INVALID_ARMORS;
+    /* 4. 目标板数量非法 */
+    if (panels_num < config->min_panels_num ||
+        panels_num > config->max_panels_num) {
+        reject |= SENTINEL_REJECT_INVALID_PANELS;
         goto reject;
     }
 
@@ -250,8 +250,8 @@ const char *SentinelTargetPolicy_RejectString(SentinelRejectReason reason)
     if (reason & SENTINEL_REJECT_TOO_FAR) {
         return "too_far";
     }
-    if (reason & SENTINEL_REJECT_INVALID_ARMORS) {
-        return "bad_armors";
+    if (reason & SENTINEL_REJECT_INVALID_PANELS) {
+        return "bad_panels";
     }
     if (reason & SENTINEL_REJECT_TIMEOUT) {
         return "timeout";

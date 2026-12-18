@@ -7,7 +7,7 @@
 ## 1. Demo 目标与组成
 - 底盘：全向轮/麦轮底盘，CAN1，M3508，ID1~4
 - 云台：Yaw GM6020 在 CAN1 ID1；Pitch GM6020 在 CAN2 ID1
-- 发射：摩擦轮 M3508 在 CAN2 ID1/2；拨弹 M2006 在 CAN2 ID6
+- 投送：摩擦轮 M3508 在 CAN2 ID1/2；供料 M2006 在 CAN2 ID6
 - 遥控：ET08 SBUS（参照 `tests/firmware/basic/et08_sbus_demo` 的通信逻辑）
 
 ## 2. 关键文件
@@ -24,7 +24,7 @@ DJI 电机以 4 个为一组打包发送。
 
 ### 3.2 本 Demo 约定
 - CAN1：底盘 M3508 ID1~4，Yaw GM6020 ID1
-- CAN2：摩擦 M3508 ID1/2，Pitch GM6020 ID1，拨弹 M2006 ID6
+- CAN2：摩擦 M3508 ID1/2，Pitch GM6020 ID1，供料 M2006 ID6
 
 注意：GM6020 的 ID1 与 M3508 的 ID1 不冲突，因为接收 ID 起始地址不同。
 
@@ -42,7 +42,7 @@ DJI 电机以 4 个为一组打包发送。
 - 左摇杆：底盘平移（x=横移，y=前后）
 - 右摇杆：x=底盘旋转，y=云台 pitch
 - SA：摩擦轮（上=开，下=关）
-- SB：拨弹（上=连发，中=停止，下=单发切换）
+- SB：供料（上=连发，中=停止，下=单发切换）
 - SD：云台跟随（上=跟随，下=不跟随）
 - SC：未使用
 - LD/RD：未使用
@@ -54,7 +54,7 @@ DJI 电机以 4 个为一组打包发送。
 - `CHASSIS_SPEED_MULTIPLIER`：轮速整体缩放
 - `MOTOR_STABILIZE_TIME_MS`：上电后电机稳定等待时间
 - `SBUS_ONLINE_TIMEOUT_MS`：SBUS 掉线判定
-- `SHOOT_INTERVAL_MS`：单发间隔
+- `DELIVER_INTERVAL_MS`：单发间隔
 - `LOADER_CONTINUOUS_HOLD_MS`：连发保持的去抖延时
 - `FRICTION_SPEED_TARGET`：摩擦轮目标转速
 
@@ -86,7 +86,7 @@ DJI 电机以 4 个为一组打包发送。
 ## 7. 修改与扩展建议
 - 若要增加日志：建议使用板载串口（如 USART6）或蜂鸣器节奏提示
 - 若要稳定控制：增加 SBUS 超时降级逻辑、CAN 错误复位机制
-- 若只调试底盘：可将 `DEMO_CHASSIS_ONLY` 置为 1 屏蔽云台与发射
+- 若只调试底盘：可将 `DEMO_CHASSIS_ONLY` 置为 1 屏蔽云台与投送
 
 ## 8. 版本变更记录
 - 打开 AutoBusOff：`platform/boards/rm_f407/generated/can.c`，CAN1/CAN2 均设置为 `ENABLE`

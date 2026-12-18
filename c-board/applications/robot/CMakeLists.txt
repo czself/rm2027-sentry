@@ -21,8 +21,8 @@ add_library(rm_robot_app STATIC
     gimbal/gimbal_axis_state.c
     gimbal/gimbal_limits.c
     referee/referee.c
-    shoot/shoot.c
-    shoot/shoot_trigger.c
+    deliver/deliver.c
+    deliver/deliver_trigger.c
 )
 add_library(RM::robot_app ALIAS rm_robot_app)
 
@@ -33,7 +33,7 @@ target_include_directories(rm_robot_app PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/diagnostics
     ${CMAKE_CURRENT_SOURCE_DIR}/gimbal
     ${CMAKE_CURRENT_SOURCE_DIR}/referee
-    ${CMAKE_CURRENT_SOURCE_DIR}/shoot
+    ${CMAKE_CURRENT_SOURCE_DIR}/deliver
 )
 
 target_compile_options(rm_robot_app PRIVATE ${MCU_FLAGS})
@@ -68,6 +68,6 @@ if(ROBOT_PROFILE STREQUAL "sentinel")
         config/profiles/sentinel_profile.c
         config/profiles/sentinel_target_policy.c
         config/profiles/sentinel_referee.c
-        config/profiles/sentinel_fire_auth.c
+        config/profiles/sentinel_deliver_auth.c
     )
 endif()

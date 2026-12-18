@@ -127,6 +127,147 @@ static inline float Gimbal_TargetPitchReferenceDeg(float target_x,
     return -atan2f(target_z, sqrtf(horizontals_sq)) * 57.29577951308232f;
 }
 
+typedef struct {
+    float comp_deg;
+    float flight_time_s;
+} GimbalBallisticSolution;
+
+/**
+ * Projectile elevation correction and flight time to the target plane.
+ * Target coordinates are capture-time gimbal_link (X forward, Y left, Z up).
+ * The capture-time IMU pitch is negative when looking up. Convert the optical
+ * direction to world horizontal distance/height before solving, then return
+ * an upward (negative IMU pitch) correction limited to max_comp_deg.
+ * flight_time_s is evaluated at the final solved launch angle BEFORE the
+ * elevation correction is clamped. A clamped correction therefore does not
+ * imply that the projectile still reaches the specified target height.
+ * Inputs or trajectories rejected by the elevation solver return {0, 0}.
+ * If numeric cancellation makes a positive finite flight time unavailable,
+ * flight_time_s is zero while the legacy elevation correction is preserved.
+ */
+static inline GimbalBallisticSolution Gimbal_BallisticSolve(
+    float slant_x_m, float slant_y_m, float slant_z_m,
+    float base_pitch_imu_deg, float speed_mps, float drag_k_per_m,
+    float max_comp_deg)
+{
+    const float deg_to_rad = 0.01745329251994329577f;
+    const float rad_to_deg = 57.29577951308232f;
+    const float gravity_m_s2 = 9.80665f;
+    float range_m;
+    float pitch_delta_deg;
+    float elev_rad;
+    float distance_m;
+    float height_m;
+    float z_aim;
+    float comp_deg;
+    float theta_launch;
+    float cos_launch;
+    float flight_time_s;
+    GimbalBallisticSolution result = {0.0f, 0.0f};
+
+    if (!Gimbal_FloatIsFinite(slant_x_m) ||
+        !Gimbal_FloatIsFinite(slant_y_m) ||
+        !Gimbal_FloatIsFinite(slant_z_m) ||
+        !Gimbal_FloatIsFinite(base_pitch_imu_deg) ||
+        !Gimbal_FloatIsFinite(speed_mps) ||
+        !Gimbal_FloatIsFinite(drag_k_per_m) ||
+        !Gimbal_FloatIsFinite(max_comp_deg) ||
+        speed_mps < 5.0f || speed_mps > 100.0f ||
+        drag_k_per_m < 0.0f || drag_k_per_m > 0.5f ||
+        max_comp_deg <= 0.0f) {
+        return result;
+    }
+
+    range_m = sqrtf(slant_x_m * slant_x_m + slant_y_m * slant_y_m +
+                    slant_z_m * slant_z_m);
+    pitch_delta_deg = Gimbal_TargetPitchReferenceDeg(
+        slant_x_m, slant_y_m, slant_z_m, 0.05f);
+    if (!Gimbal_FloatIsFinite(range_m) ||
+        !Gimbal_FloatIsFinite(pitch_delta_deg)) {
+        return result;
+    }
+    elev_rad = -(base_pitch_imu_deg + pitch_delta_deg) * deg_to_rad;
+    if (!Gimbal_FloatIsFinite(elev_rad)) {
+        return result;
+    }
+    distance_m = range_m * cosf(elev_rad);
+    height_m = range_m * sinf(elev_rad);
+    if (!Gimbal_FloatIsFinite(distance_m) ||
+        !Gimbal_FloatIsFinite(height_m) || distance_m <= 0.05f) {
+        return result;
+    }
+
+    z_aim = height_m;
+    for (uint32_t i = 0U; i < 12U; i++) {
+        const float theta = atan2f(z_aim, distance_m);
+        const float cos_t = cosf(theta);
+        float time_s;
+        float z_hit;
+        float dz;
+
+        if (cos_t <= 0.1f) {
+            return result;
+        }
+        if (drag_k_per_m <= 1e-6f) {
+            time_s = distance_m / (speed_mps * cos_t);
+        } else {
+            const float drag_distance = drag_k_per_m * distance_m;
+            if (drag_distance >= 2.0f) {
+                return result;
+            }
+            time_s = (expf(drag_distance) - 1.0f) /
+                     (drag_k_per_m * speed_mps * cos_t);
+        }
+        z_hit = speed_mps * sinf(theta) * time_s -
+                0.5f * gravity_m_s2 * time_s * time_s;
+        dz = height_m - z_hit;
+        z_aim += dz;
+        if (!Gimbal_FloatIsFinite(z_aim)) {
+            return result;
+        }
+        if (fabsf(dz) < 1e-4f) {
+            break;
+        }
+    }
+    theta_launch = atan2f(z_aim, distance_m);
+    comp_deg = -(theta_launch -
+                 atan2f(height_m, distance_m)) * rad_to_deg;
+    if (!Gimbal_FloatIsFinite(comp_deg) || comp_deg > 0.0f) {
+        return result;
+    }
+    result.comp_deg = comp_deg < -max_comp_deg ? -max_comp_deg : comp_deg;
+
+    cos_launch = cosf(theta_launch);
+    if (cos_launch <= 0.0f) {
+        return result;
+    }
+    if (drag_k_per_m <= 1e-6f) {
+        flight_time_s = distance_m / (speed_mps * cos_launch);
+    } else {
+        flight_time_s = (expf(drag_k_per_m * distance_m) - 1.0f) /
+                        (drag_k_per_m * speed_mps * cos_launch);
+    }
+    if (!Gimbal_FloatIsFinite(flight_time_s) || flight_time_s <= 0.0f) {
+        return result;
+    }
+    result.flight_time_s = flight_time_s;
+    return result;
+}
+
+/** Backward-compatible elevation-only view of Gimbal_BallisticSolve(). */
+static inline float Gimbal_BallisticPitchCompDeg(float slant_x_m,
+                                                float slant_y_m,
+                                                float slant_z_m,
+                                                float base_pitch_imu_deg,
+                                                float speed_mps,
+                                                float drag_k_per_m,
+                                                float max_comp_deg)
+{
+    return Gimbal_BallisticSolve(slant_x_m, slant_y_m, slant_z_m,
+                                 base_pitch_imu_deg, speed_mps,
+                                 drag_k_per_m, max_comp_deg).comp_deg;
+}
+
 /** 世界系云台角速度 = 底盘基座角速度 + 云台相对底盘角速度。 */
 static inline float Gimbal_EstimateBaseRateRadS(
     float imu_yaw_rate_rad_s,
@@ -141,7 +282,7 @@ static inline float Gimbal_EstimateBaseRateRadS(
 
 /**
  * Calculate gravity current feedforward from the gravity-referenced IMU pitch.
- * horizontal_deg is the IMU reading when the barrel is mechanically level.
+ * horizontal_deg is the IMU reading when the tube is mechanically level.
  */
 static inline float Gimbal_GravityFeedforward(float pitch_imu_deg,
                                                        float horizontal_deg,

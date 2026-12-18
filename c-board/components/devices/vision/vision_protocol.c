@@ -173,7 +173,7 @@ uint16_t RmVision_EncodeTelemetry(const RmVisionTelemetry *src,
     wire.length = RM_VISION_TELEMETRY_PAYLOAD_LEN;
     wire.flags = src->flags;
     wire.seq = src->seq;
-    wire.bullet_speed = src->bullet_speed;
+    wire.pellet_speed = src->pellet_speed;
     wire.reserved = 0U;
     wire.yaw = src->yaw;
     wire.pitch = src->pitch;
@@ -456,31 +456,31 @@ uint8_t RmVisionTarget_GetTargetId(const RmVisionTarget *pkt)
                      RM_VISION_TARGET_FLAG_ID_SHIFT);
 }
 
-uint8_t RmVisionTarget_GetArmorsNum(const RmVisionTarget *pkt)
+uint8_t RmVisionTarget_GetPanelsNum(const RmVisionTarget *pkt)
 {
     if (pkt == NULL) {
         return 0U;
     }
 
-    return (uint8_t)((pkt->flags & RM_VISION_TARGET_FLAG_ARMORS_MASK) >>
-                     RM_VISION_TARGET_FLAG_ARMORS_SHIFT);
+    return (uint8_t)((pkt->flags & RM_VISION_TARGET_FLAG_PANELS_MASK) >>
+                     RM_VISION_TARGET_FLAG_PANELS_SHIFT);
 }
 
 void RmVisionTarget_SetTarget(uint16_t *flags, uint8_t target_id,
-                              uint8_t armors_num)
+                              uint8_t panels_num)
 {
     if (flags == NULL) {
         return;
     }
 
     *flags = (uint16_t)(*flags & ~RM_VISION_TARGET_FLAG_ID_MASK);
-    *flags = (uint16_t)(*flags & ~RM_VISION_TARGET_FLAG_ARMORS_MASK);
+    *flags = (uint16_t)(*flags & ~RM_VISION_TARGET_FLAG_PANELS_MASK);
     *flags = (uint16_t)(
         *flags |
         ((uint16_t)(target_id & 0x7U) << RM_VISION_TARGET_FLAG_ID_SHIFT));
     *flags = (uint16_t)(
         *flags |
-        ((uint16_t)(armors_num & 0x7U) << RM_VISION_TARGET_FLAG_ARMORS_SHIFT));
+        ((uint16_t)(panels_num & 0x7U) << RM_VISION_TARGET_FLAG_PANELS_SHIFT));
 }
 
 /*============================================================================

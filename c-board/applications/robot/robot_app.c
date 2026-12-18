@@ -11,7 +11,7 @@
 #include "input.h"
 #include "nav_command.h"
 #include "referee.h"
-#include "shoot.h"
+#include "deliver.h"
 #include "tuning_telemetry.h"
 #include "ins_task.h"
 #include "main.h"
@@ -31,7 +31,7 @@ void RobotApp_ForceSafeStop(void)
     DJIMotorSetGlobalOutputEnabled(false);
     Chassis_Stop();
     Gimbal_Stop();
-    Shoot_Stop();
+    Deliver_Stop();
 }
 
 bool RobotApp_Init(void)
@@ -43,7 +43,7 @@ bool RobotApp_Init(void)
     bool input_ready;
     bool chassis_ready;
     bool gimbal_ready;
-    bool shoot_ready;
+    bool deliver_ready;
 
     memset(&g_robot, 0, sizeof(g_robot));
     RmSafety_InitWithPolicy(&safety_manager, &safety_policy);
@@ -68,7 +68,7 @@ bool RobotApp_Init(void)
     MinimalReferee_Init();
     chassis_ready = Chassis_Init();
     gimbal_ready = Gimbal_Init();
-    shoot_ready = Shoot_Init();
+    deliver_ready = Deliver_Init();
 
     /*
      * 视觉链路：与裁判系统共用 USART1，由 VISION_ENABLE / REFEREE_ENABLE
@@ -84,7 +84,7 @@ bool RobotApp_Init(void)
         };
 
         if (!RmVisionLink_Init(&vision_config)) {
-            MDBG_SYS("ERROR vision link init failed; auto-aim unavailable");
+            MDBG_SYS("ERROR vision link init failed; auto-align unavailable");
         } else {
             MDBG_SYS("vision link ready uart=%u baud=%u timeout=%ums",
                      (unsigned)VISION_UART_PORT,
@@ -95,14 +95,14 @@ bool RobotApp_Init(void)
 #endif
 
     g_robot.initialized = (input_ready && chassis_ready && gimbal_ready &&
-                           shoot_ready)
+                           deliver_ready)
                               ? 1U
                               : 0U;
     if (g_robot.initialized == 0U) {
         RobotApp_ForceSafeStop();
-        MDBG_SYS("rm_robot application init failed input=%u chassis=%u gimbal=%u shoot=%u",
+        MDBG_SYS("rm_robot application init failed input=%u chassis=%u gimbal=%u deliver=%u",
                  (unsigned)input_ready, (unsigned)chassis_ready,
-                 (unsigned)gimbal_ready, (unsigned)shoot_ready);
+                 (unsigned)gimbal_ready, (unsigned)deliver_ready);
         return false;
     }
 
@@ -124,7 +124,7 @@ void RobotApp_ControlStep(uint32_t now_ms)
     RmSafetyInputs safety_inputs;
     bool chassis_motors_healthy;
     bool gimbal_motors_healthy;
-    bool shoot_motors_healthy;
+    bool deliver_motors_healthy;
     bool all_motors_healthy;
     uint8_t motor_health_mask;
 
@@ -142,7 +142,7 @@ void RobotApp_ControlStep(uint32_t now_ms)
 
 #if VISION_ENABLE
     /*
-     * 自瞄模式由遥控 SB 中位选择。链路按整机模式决定是否接受目标帧，
+     * 自动跟随模式由遥控 SB 中位选择。链路按整机模式决定是否接受目标帧，
      * 并把姿态回传给上位机。视觉不参与安全判定，因此这一段不改变
      * 下面的安全输入构造与执行顺序。
      */
@@ -151,8 +151,8 @@ void RobotApp_ControlStep(uint32_t now_ms)
         bool vision_attitude_ok = INS_Read(&vision_attitude);
 
         RmVisionLink_SetAutoAim(RobotControl_IsAutoAim(input.control_mode));
-        RmVisionLink_SetEnemyColor(ROBOT_ENEMY_COLOR);
-        RmVisionLink_SetBulletSpeed((uint8_t)ROBOT_BULLET_SPEED_MPS);
+        RmVisionLink_SetEnemyColor(ROBOT_RIVAL_COLOR);
+        RmVisionLink_SetPelletSpeed((uint8_t)ROBOT_PELLET_SPEED_MPS);
         RmVisionLink_Update(
             now_ms,
             vision_attitude_ok ? vision_attitude.YawTotalAngle : 0.0f,
@@ -173,23 +173,23 @@ void RobotApp_ControlStep(uint32_t now_ms)
         atomic_load_explicit(&task_health_ok, memory_order_relaxed);
     chassis_motors_healthy = Chassis_IsHealthy();
     gimbal_motors_healthy = Gimbal_AreMotorsHealthy();
-    shoot_motors_healthy = Shoot_IsHealthy();
+    deliver_motors_healthy = Deliver_IsHealthy();
     all_motors_healthy = chassis_motors_healthy &&
                          gimbal_motors_healthy &&
-                         shoot_motors_healthy;
+                         deliver_motors_healthy;
     motor_health_mask = (chassis_motors_healthy ? 1U : 0U) |
                         (gimbal_motors_healthy ? 2U : 0U) |
-                        (shoot_motors_healthy ? 4U : 0U);
+                        (deliver_motors_healthy ? 4U : 0U);
 
     if (!motor_health_observed ||
         motor_health_mask != last_motor_health_mask) {
         if (all_motors_healthy) {
-            MDBG_SYS("motor health restored chassis=1 gimbal=1 shoot=1");
+            MDBG_SYS("motor health restored chassis=1 gimbal=1 deliver=1");
         } else {
-            MDBG_SYS("ERROR motor offline chassis=%u gimbal=%u shoot=%u policy=report-only",
+            MDBG_SYS("ERROR motor offline chassis=%u gimbal=%u deliver=%u policy=report-only",
                      (unsigned)chassis_motors_healthy,
                      (unsigned)gimbal_motors_healthy,
-                     (unsigned)shoot_motors_healthy);
+                     (unsigned)deliver_motors_healthy);
         }
         last_motor_health_mask = motor_health_mask;
         motor_health_observed = true;
@@ -217,7 +217,7 @@ void RobotApp_ControlStep(uint32_t now_ms)
     /* Keep the minimal baseline's execution order unchanged. */
     Gimbal_Update(&input);
     Chassis_Update(&input);
-    Shoot_Update(&input);
+    Deliver_Update(&input);
     DJIMotorSetGlobalOutputEnabled(true);
 }
 

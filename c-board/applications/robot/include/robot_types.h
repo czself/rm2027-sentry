@@ -25,28 +25,28 @@ typedef enum {
 
 typedef enum {
     ROBOT_CONTROL_FOLLOW = 0,
-    ROBOT_CONTROL_AUTO_AIM,
+    ROBOT_CONTROL_AUTO_ALIGN,
     ROBOT_CONTROL_SPIN,
-    ROBOT_CONTROL_SPIN_AIM,  /* 哨兵: 底盘旋转 + 云台自瞄组合模式 */
+    ROBOT_CONTROL_SPIN_ALIGN,  /* 哨兵: 底盘旋转 + 云台自动跟随组合模式 */
 } RobotControlMode_e;
 
 /*
- * SPIN_AIM 与 SPIN / AUTO_AIM 的关系：
- * - 对云台而言等价于 AUTO_AIM：Yaw 走 摇杆→制动→角度保持 状态机，
- *   自瞄在角度保持态接管。Pitch 始终角度环 + 视觉修正。
+ * SPIN_ALIGN 与 SPIN / AUTO_ALIGN 的关系：
+ * - 对云台而言等价于 AUTO_ALIGN：Yaw 走 摇杆→制动→角度保持 状态机，
+ *   自动跟随在角度保持态接管。Pitch 始终角度环 + 视觉修正。
  * - 对底盘而言等价于 SPIN：底盘不跟随云台、独立旋转。
- * - 对视觉链路：开启自瞄、回传姿态、接收目标帧。
+ * - 对视觉链路：开启自动跟随、回传姿态、接收目标帧。
  *
  * 以下内联替代各模块中散落的 == 比较，确保新增模式值自动覆盖。
  */
 static inline bool RobotControl_IsSpin(RobotControlMode_e mode)
 {
-    return mode == ROBOT_CONTROL_SPIN || mode == ROBOT_CONTROL_SPIN_AIM;
+    return mode == ROBOT_CONTROL_SPIN || mode == ROBOT_CONTROL_SPIN_ALIGN;
 }
 
 static inline bool RobotControl_IsAutoAim(RobotControlMode_e mode)
 {
-    return mode == ROBOT_CONTROL_AUTO_AIM || mode == ROBOT_CONTROL_SPIN_AIM;
+    return mode == ROBOT_CONTROL_AUTO_ALIGN || mode == ROBOT_CONTROL_SPIN_ALIGN;
 }
 
 typedef enum {
@@ -62,9 +62,9 @@ typedef enum {
 } LoaderMode_e;
 
 typedef enum {
-    ROBOT_FIRE_DISABLED = 0,
-    ROBOT_FIRE_SINGLE,
-    ROBOT_FIRE_CONTINUOUS,
+    ROBOT_DELIVER_DISABLED = 0,
+    ROBOT_DELIVER_SINGLE,
+    ROBOT_DELIVER_CONTINUOUS,
 } RobotFireMode_e;
 
 typedef enum {
@@ -99,11 +99,11 @@ typedef struct {
     uint8_t yaw_control_active;
     uint8_t pitch_control_active;
     
-    /* 发射操作意图；实际电机状态由发射执行层维护。 */
-    RobotFireMode_e fire_mode;
-    uint8_t fire_trigger_down;
-    uint8_t fire_trigger_pressed;
-    uint8_t fire_trigger_released;
+    /* 投送操作意图；实际电机状态由投送执行层维护。 */
+    RobotFireMode_e deliver_mode;
+    uint8_t deliver_trigger_down;
+    uint8_t deliver_trigger_pressed;
+    uint8_t deliver_trigger_released;
     
     /* 模式控制 */
     RobotControlMode_e control_mode;
@@ -160,14 +160,14 @@ typedef struct {
 } Gimbal_Cmd_t;
 
 /*============================================================================
- * 发射控制数据
+ * 投送控制数据
  *============================================================================*/
 typedef struct {
     FrictionMode_e friction;
     LoaderMode_e loader;
     ControlMode_e control_mode;
     RefType_e ref_type;
-} Shoot_Cmd_t;
+} Deliver_Cmd_t;
 
 /*============================================================================
  * 全局控制上下文 - 所有模块共享
@@ -176,7 +176,7 @@ typedef struct {
     Input_Data_t input;
     Chassis_Cmd_t chassis;
     Gimbal_Cmd_t gimbal;
-    Shoot_Cmd_t shoot;
+    Deliver_Cmd_t deliver;
     
     uint8_t emergency_stop; // 紧急停止标志
     uint8_t initialized;    // 初始化完成标志

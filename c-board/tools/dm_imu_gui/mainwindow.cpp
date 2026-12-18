@@ -46,7 +46,7 @@ MainWindow::MainWindow(QWidget *parent)
     connect(serial_, &QSerialPort::readyRead, this, &MainWindow::onReadyRead);
     connect(stats_timer_, &QTimer::timeout, this, &MainWindow::updateStats);
     connect(cmd_timer_, &QTimer::timeout, this, &MainWindow::sendNextCommand);
-    cmd_timer_->setSingleShot(true);
+    cmd_timer_->setSingleDelivery(true);
     stats_timer_->start(500);
     fps_timer_->start();
     rx_timer_->start();

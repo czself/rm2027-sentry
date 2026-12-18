@@ -387,9 +387,20 @@ void DMMotor_WriteRegister(DMMotor_Handle *motor, uint8_t reg, const uint8_t val
 {
     if (!motor || value == NULL)
         return;
-    uint8_t can_id_l = motor->config.motor_id & 0x0F;
-    uint8_t can_id_h = (motor->config.motor_id >> 4) & 0x0F;
+    /* 手册：0x7FF 数据段为 CANID_L / CANID_H（低 8 位 / 高 3 位），不是半字节拆分 */
+    uint8_t can_id_l = (uint8_t)(motor->config.motor_id & 0xFFU);
+    uint8_t can_id_h = (uint8_t)((motor->config.motor_id >> 8) & 0x07U);
     uint8_t frame[8] = {can_id_l, can_id_h, 0x55, reg, value[0], value[1], value[2], value[3]};
+    DMMotor_SendFrame(motor, 0x7FF, frame, sizeof(frame));
+}
+
+void DMMotor_SaveRegistersForId(DMMotor_Handle *motor, uint16_t can_id)
+{
+    if (!motor)
+        return;
+    uint8_t can_id_l = (uint8_t)(can_id & 0xFFU);
+    uint8_t can_id_h = (uint8_t)((can_id >> 8) & 0x07U);
+    uint8_t frame[4] = {can_id_l, can_id_h, 0xAA, 0x01};
     DMMotor_SendFrame(motor, 0x7FF, frame, sizeof(frame));
 }
 
@@ -397,8 +408,41 @@ void DMMotor_SaveRegisters(DMMotor_Handle *motor)
 {
     if (!motor)
         return;
-    uint8_t can_id_l = motor->config.motor_id & 0xFF;
-    uint8_t can_id_h = (motor->config.motor_id >> 8) & 0x07;
-    uint8_t frame[4] = {can_id_l, can_id_h, 0xAA, 0x01};
-    DMMotor_SendFrame(motor, 0x7FF, frame, sizeof(frame));
+    DMMotor_SaveRegistersForId(motor, motor->config.motor_id);
+}
+
+static void DMMotor_PackUint32LE(uint8_t out[4], uint32_t value)
+{
+    out[0] = (uint8_t)(value & 0xFFU);
+    out[1] = (uint8_t)((value >> 8) & 0xFFU);
+    out[2] = (uint8_t)((value >> 16) & 0xFFU);
+    out[3] = (uint8_t)((value >> 24) & 0xFFU);
+}
+
+bool DMMotor_ChangeCanId(DMMotor_Handle *motor, uint16_t new_motor_id, uint16_t new_master_id)
+{
+    if ((motor == NULL) || (new_motor_id > 0x7FFU) || (new_master_id > 0x7FFU))
+        return false;
+
+    uint8_t value[4];
+
+    /* 先写反馈 ID：它不影响电机接收寻址；再写接收 ID，因为接收 ID 一写就生效，
+       之后再用旧 ID 发送就不再被这台电机接受。 */
+    DMMotor_PackUint32LE(value, new_master_id);
+    DMMotor_WriteRegister(motor, DM_REG_MST_ID, value);
+    DWT_Delay(0.005f);
+
+    DMMotor_PackUint32LE(value, new_motor_id);
+    DMMotor_WriteRegister(motor, DM_REG_ESC_ID, value);
+    DWT_Delay(0.005f);
+
+    /* 存储参数：两种寻址各发一次，兼容“立即生效”和“存储后生效”的固件。 */
+    DMMotor_SaveRegistersForId(motor, motor->config.motor_id);
+    DWT_Delay(0.030f);
+    if (new_motor_id != motor->config.motor_id) {
+        DMMotor_SaveRegistersForId(motor, new_motor_id);
+        DWT_Delay(0.030f);
+    }
+
+    return true;
 }

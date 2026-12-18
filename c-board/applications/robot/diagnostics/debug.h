@@ -57,7 +57,7 @@ void MinimalDebug_PublishVofaFrame(void);
 #define MDBG_GMB(...)
 #endif
 
-#if MINIMAL_DEBUG_TEXT_STREAM_ACTIVE && MINIMAL_DEBUG_MOD_SHOOT
+#if MINIMAL_DEBUG_TEXT_STREAM_ACTIVE && MINIMAL_DEBUG_MOD_DELIVER
 #define MDBG_SHT(...) MinimalDebug_LogEventShoot(__VA_ARGS__)
 #else
 #define MDBG_SHT(...)

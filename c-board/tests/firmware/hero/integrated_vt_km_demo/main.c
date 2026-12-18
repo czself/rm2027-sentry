@@ -1,7 +1,7 @@
 /**
  ******************************************************************************
  * @file           : main.c
- * @brief          : Integrated VT keyboard/mouse demo (mecanum chassis + gimbal + hero shooter)
+ * @brief          : Integrated VT keyboard/mouse demo (mecanum chassis + gimbal + hero delivery)
  ******************************************************************************
  * @attention
  *
@@ -10,12 +10,12 @@
  *        右摇杆兜底：ch0->vx, ch1->vy, ch3->wz（用于定位客户端键鼠问题）
  * - 云台：鼠标 X 控制 yaw，鼠标 Y 控制 pitch（gear=S 时生效）
  *        鼠标无输入时，左摇杆兜底：ch3->yaw, ch2->pitch
- * - 射击：R 切换摩擦轮；鼠标左键单发；鼠标中键双发；鼠标右键按住连发
+ * - 投送：R 切换摩擦轮；鼠标左键单发；鼠标中键双发；鼠标右键按住连发
  * - 安全：pause 键急停
  *
  * 统一 CAN 与电机 ID（避免冲突）：
  * - CAN1: 麦轮底盘 M3508 → ID1 左前, ID2 右前, ID3 右后, ID4 左后
- * - CAN1: 拨弹 M3508 → ID5
+ * - CAN1: 供料 M3508 → ID5
  * - CAN2: 摩擦轮 M3508 → ID1 / ID2（ID2 反向）
  * - CAN2: Pitch GM6020 → ID365E6 12
  * - CAN2: Yaw   GM6020 → ID4
@@ -211,8 +211,8 @@ static float CalcTargetTotalAngle(float target_single, float current_single, flo
 static void GimbalLogPosition(void);
 static void GimbalEnterHoldTarget(void);
 
-/* ============================== 射击 ============================== */
-#define SHOOT_UPDATE_INTERVAL_MS 20U
+/* ============================== 投送 ============================== */
+#define DELIVER_UPDATE_INTERVAL_MS 20U
 
 #define FRICTION_MOTOR_COUNT 2U
 static const uint8_t FRICTION_CAN_IDS[FRICTION_MOTOR_COUNT] = {1U, 2U}; // CAN2
@@ -231,26 +231,26 @@ static const uint8_t FRICTION_CAN_IDS[FRICTION_MOTOR_COUNT] = {1U, 2U}; // CAN2
 #define LOADER_OUTPUT_STEP_DEG 60.0f
 #define LOADER_ANGLE_STEP_DEG (LOADER_OUTPUT_STEP_DEG * LOADER_GEAR_RATIO)
 #define LOADER_STEP_DIR (1.0f)  // 单射方向与连射方向一致
-#define LOADER_DIAL_ENABLE_THRESH 100  // 拨轮下拨超过此值才允许拨弹
+#define LOADER_DIAL_ENABLE_THRESH 100  // 拨轮下拨超过此值才允许供料
 #define LOADER_CONTINUOUS_SPEED 12000.0f
 
 // 基于连射模式角速度计算的时间间隔
 #define LOADER_ANGULAR_SPEED (LOADER_CONTINUOUS_SPEED)  // 连射角速度（度/秒）
-#define SINGLE_SHOT_ANGLE_DEG 60.0f                     // 单射转动角度（60度）
-#define DOUBLE_SHOT_ANGLE_DEG 120.0f                    // 双射转动角度（120度）
-#define SINGLE_SHOT_INTERVAL_MS 1U  // 单射时间间隔（缩短中断时间）
-#define DOUBLE_SHOT_INTERVAL_MS 2U  // 双射时间间隔（缩短中断时间）
+#define SINGLE_DELIVERY_ANGLE_DEG 60.0f                     // 单射转动角度（60度）
+#define DOUBLE_DELIVERY_ANGLE_DEG 120.0f                    // 双射转动角度（120度）
+#define SINGLE_DELIVERY_INTERVAL_MS 1U  // 单射时间间隔（缩短中断时间）
+#define DOUBLE_DELIVERY_INTERVAL_MS 2U  // 双射时间间隔（缩短中断时间）
 
 static DJIMotorInstance *friction_motors[FRICTION_MOTOR_COUNT] = {NULL};
 static DJIMotorInstance *loader_motor = NULL;
 static uint8_t friction_enabled = 0;
-static uint8_t fire_mode = 0; // 0 single, 2 continuous
-static uint8_t pending_shots = 0;
+static uint8_t deliver_mode = 0; // 0 single, 2 continuous
+static uint8_t pending_deliveries = 0;
 static uint8_t loader_initialized = 0;
 static uint8_t loader_trigger_allowed = 0;
 static float friction_manual_speed = 0.0f;
 static float loader_target_angle = 0.0f;
-static uint32_t last_shot_tick = 0;
+static uint32_t last_delivery_tick = 0;
 static uint32_t last_step_tick = 0;
 
 static void EnsureFrictionMotorsReady(void);
@@ -793,7 +793,7 @@ static float CalcTargetTotalAngle(float target_single, float current_single, flo
     return current_total + delta;
 }
 
-/* ============================== 射击实现 ============================== */
+/* ============================== 投送实现 ============================== */
 static void EnsureFrictionMotorsReady(void)
 {
     for (uint8_t i = 0; i < FRICTION_MOTOR_COUNT; ++i) {
@@ -908,8 +908,8 @@ static void ShootProcessRC(void)
     if (VTControlBlocked(vt_data)) {
         friction_enabled = 0;
         loader_trigger_allowed = 0;
-        pending_shots = 0;
-        fire_mode = 0;
+        pending_deliveries = 0;
+        deliver_mode = 0;
         return;
     }
 
@@ -930,9 +930,9 @@ static void ShootProcessRC(void)
     friction_manual_speed = 0.0f;
 
     if (!friction_enabled || !loader_trigger_allowed) {
-        pending_shots = 0;
+        pending_deliveries = 0;
         loader_initialized = 0;
-        fire_mode = 0;
+        deliver_mode = 0;
         vt_last_keyboard = key_mask;
         vt_last_mouse_left = mouse_left;
         vt_last_mouse_middle = mouse_middle;
@@ -940,22 +940,22 @@ static void ShootProcessRC(void)
     }
 
     if (mouse_right) {
-        fire_mode = 2;
-        pending_shots = 0;
+        deliver_mode = 2;
+        pending_deliveries = 0;
     } else {
         uint32_t now = HAL_GetTick();
-        if (mouse_middle_rise && (now - last_shot_tick >= DOUBLE_SHOT_INTERVAL_MS)) {
-            fire_mode = 1;
-            pending_shots = 2;
-            last_shot_tick = now;
+        if (mouse_middle_rise && (now - last_delivery_tick >= DOUBLE_DELIVERY_INTERVAL_MS)) {
+            deliver_mode = 1;
+            pending_deliveries = 2;
+            last_delivery_tick = now;
             last_step_tick = now;
-        } else if (mouse_left_rise && (now - last_shot_tick >= SINGLE_SHOT_INTERVAL_MS)) {
-            fire_mode = 0;
-            pending_shots = 1;
-            last_shot_tick = now;
+        } else if (mouse_left_rise && (now - last_delivery_tick >= SINGLE_DELIVERY_INTERVAL_MS)) {
+            deliver_mode = 0;
+            pending_deliveries = 1;
+            last_delivery_tick = now;
             last_step_tick = now;
-        } else if (pending_shots == 0) {
-            fire_mode = 0;
+        } else if (pending_deliveries == 0) {
+            deliver_mode = 0;
         }
     }
 
@@ -998,30 +998,30 @@ static void UpdateLoaderControl(void)
         if (loader_motor != NULL) {
             DJIMotorStop(loader_motor);
         }
-        pending_shots = 0;
+        pending_deliveries = 0;
         loader_initialized = 0;
         return;
     }
 
-    // 连射模式：拨弹盘持续转动
-    if (fire_mode == 2) {
+    // 连射模式：供料盘持续转动
+    if (deliver_mode == 2) {
         DJIMotorOuterLoop(loader_motor, SPEED_LOOP);
         DJIMotorEnable(loader_motor);
         float speed_ref = ClampFloat(-LOADER_STEP_DIR * LOADER_CONTINUOUS_SPEED, LOADER_SPEED_MIN, LOADER_SPEED_MAX);
         DJIMotorSetRef(loader_motor, speed_ref);
-        pending_shots = 0;
+        pending_deliveries = 0;
         loader_initialized = 0;
         return;
     }
 
     // 单射/双射模式：完全停止后停顿再继续
-    if (pending_shots > 0) {
+    if (pending_deliveries > 0) {
         uint32_t now = HAL_GetTick();
-        uint32_t interval = (fire_mode == 0) ? SINGLE_SHOT_INTERVAL_MS : DOUBLE_SHOT_INTERVAL_MS;
+        uint32_t interval = (deliver_mode == 0) ? SINGLE_DELIVERY_INTERVAL_MS : DOUBLE_DELIVERY_INTERVAL_MS;
         
         // 检查是否达到时间间隔
         if (now - last_step_tick >= interval) {
-            // 发射子弹：先转动一段时间
+            // 投送子弹：先转动一段时间
             if (loader_initialized == 0) {
                 // 开始转动
                 DJIMotorOuterLoop(loader_motor, SPEED_LOOP);
@@ -1034,11 +1034,11 @@ static void UpdateLoaderControl(void)
                 // 停止电机
                 DJIMotorStop(loader_motor);
                 loader_initialized = 0;
-                pending_shots--;
+                pending_deliveries--;
                 last_step_tick = now;
                 
-                // 如果所有子弹发射完成，完全停止
-                if (pending_shots == 0) {
+                // 如果所有子弹投送完成，完全停止
+                if (pending_deliveries == 0) {
                     loader_initialized = 0;
                 }
             }
@@ -1047,7 +1047,7 @@ static void UpdateLoaderControl(void)
             DJIMotorStop(loader_motor);
         }
     } else {
-        // 没有子弹要发射，拨弹盘停止
+        // 没有子弹要投送，供料盘停止
         DJIMotorStop(loader_motor);
         loader_initialized = 0;
     }
@@ -1184,7 +1184,7 @@ int main(void)
 
     uint32_t last_chassis = 0;
     uint32_t last_gimbal = 0;
-    uint32_t last_shoot = 0;
+    uint32_t last_deliver = 0;
     uint32_t last_ins = 0;
 
     while (1) {
@@ -1207,8 +1207,8 @@ int main(void)
             GimbalUpdate();
             GimbalLogPosition();
         }
-        if (now - last_shoot >= SHOOT_UPDATE_INTERVAL_MS) {
-            last_shoot = now;
+        if (now - last_deliver >= DELIVER_UPDATE_INTERVAL_MS) {
+            last_deliver = now;
             ShootProcessRC();
             UpdateFrictionControl();
             UpdateLoaderControl();

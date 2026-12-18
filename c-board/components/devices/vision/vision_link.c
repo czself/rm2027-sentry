@@ -41,8 +41,8 @@ static RmVisionLinkState link_state;
 /** 发送侧状态（仅 20 ms 控制任务访问）。 */
 static uint16_t tx_seq;
 static bool tracker_reset_pulse;
-static uint8_t enemy_color;
-static uint8_t bullet_speed;
+static uint8_t rival_color;
+static uint8_t pellet_speed;
 
 static RmVisionLinkStats link_stats;
 
@@ -91,22 +91,22 @@ static void Vision_RxCallback(void)
     }
 
     /*
-     * 任何 CRC/长度有效的帧（目标或导航）都喂守护：链路在线与自瞄开关、
+     * 任何 CRC/长度有效的帧（目标或导航）都喂守护：链路在线与自动跟随开关、
      * TRACKING 分离。目标或导航暂时缺失时也能在诊断里看到视觉在线。
      */
     DaemonReload(vision_daemon);
 
     /*
-     * 自瞄开关与目标写入必须在同一个临界区内判定，否则会出现竞态：
-     * 控制任务刚关闭自瞄、本回调却已通过检查并写入可用目标，
-     * 结果自瞄关闭后云台仍被视觉接管。
+     * 自动跟随开关与目标写入必须在同一个临界区内判定，否则会出现竞态：
+     * 控制任务刚关闭自动跟随、本回调却已通过检查并写入可用目标，
+     * 结果自动跟随关闭后云台仍被视觉接管。
      *
-     * 安全关键：自瞄未开启时一律不接受目标（§7.2 硬约束）。
-     * 导航速度帧与自瞄开关无关，但仍要求浮点有限；是否接管由
+     * 安全关键：自动跟随未开启时一律不接受目标（§7.2 硬约束）。
+     * 导航速度帧与自动跟随开关无关，但仍要求浮点有限；是否接管由
      * NavCommand 状态机叠加遥控与安全条件决定。
      */
     state = RmCritical_Enter();
-    armed = link_state.auto_aim_enabled;
+    armed = link_state.auto_align_enabled;
     if ((rx_mask & RM_VISION_RX_TARGET) != 0U) {
         finite = RmVisionTarget_HasFiniteState(&decoded_target);
         tracking = (decoded_target.flags & RM_VISION_TARGET_FLAG_TRACKING) != 0U;
@@ -137,8 +137,8 @@ static void Vision_RxCallback(void)
         link_stats.target_frames++;
         link_stats.last_target_id =
             RmVisionTarget_GetTargetId(&decoded_target);
-        link_stats.last_armors_num =
-            RmVisionTarget_GetArmorsNum(&decoded_target);
+        link_stats.last_panels_num =
+            RmVisionTarget_GetPanelsNum(&decoded_target);
     }
     RmCritical_Exit(state);
 }
@@ -147,7 +147,7 @@ static void Vision_RxCallback(void)
  * @brief 守护离线回调：只清目标可用性，不停机。
  *
  * 与裁判/遥控的离线回调不同，此处**不**重启串口接收——视觉掉线是降级条件，
- * 云台退回手动即可，底盘与发射完全不受影响。
+ * 云台退回手动即可，底盘与投送完全不受影响。
  */
 static void Vision_LostCallback(void *owner)
 {
@@ -172,7 +172,7 @@ void RmVisionLink_Update(uint32_t now_ms,
 {
     RmVisionTelemetry telemetry;
     RmCriticalState state;
-    bool auto_aim;
+    bool auto_align;
     bool nav_engaged;
 
     (void)now_ms;
@@ -182,23 +182,23 @@ void RmVisionLink_Update(uint32_t now_ms,
     }
 
     state = RmCritical_Enter();
-    auto_aim = link_state.auto_aim_enabled;
+    auto_align = link_state.auto_align_enabled;
     nav_engaged = nav_active;
     RmCritical_Exit(state);
 
     memset(&telemetry, 0, sizeof(telemetry));
     telemetry.seq = tx_seq;
-    telemetry.bullet_speed = bullet_speed;
+    telemetry.pellet_speed = pellet_speed;
     telemetry.yaw = yaw_deg;
     /* 内部 IMU 符号（抬头为负）转 ROS REP-103（抬头为正）。 */
     telemetry.pitch = RmVision_PitchImuToWire(pitch_deg);
     telemetry.roll = roll_deg;
 
-    if ((enemy_color & 0x1U) != 0U) {
-        telemetry.flags |= RM_VISION_TELEM_FLAG_ENEMY_COLOR;
+    if ((rival_color & 0x1U) != 0U) {
+        telemetry.flags |= RM_VISION_TELEM_FLAG_RIVAL_COLOR;
     }
-    if (auto_aim) {
-        telemetry.flags |= RM_VISION_TELEM_FLAG_AUTO_AIM_ENABLE;
+    if (auto_align) {
+        telemetry.flags |= RM_VISION_TELEM_FLAG_AUTO_ALIGN_ENABLE;
     }
     if (nav_engaged) {
         telemetry.flags |= RM_VISION_TELEM_FLAG_NAV_ACTIVE;
@@ -301,8 +301,8 @@ bool RmVisionLink_Init(const RmVisionLinkConfig *config)
     nav_active = false;
     tx_seq = 0U;
     tracker_reset_pulse = false;
-    enemy_color = 0U;
-    bullet_speed = 0U;
+    rival_color = 0U;
+    pellet_speed = 0U;
 
     return true;
 }
@@ -321,12 +321,12 @@ void RmVisionLink_SetAutoAim(bool enabled)
 
 void RmVisionLink_SetEnemyColor(uint8_t color)
 {
-    enemy_color = (uint8_t)(color & 0x1U);
+    rival_color = (uint8_t)(color & 0x1U);
 }
 
-void RmVisionLink_SetBulletSpeed(uint8_t speed_mps)
+void RmVisionLink_SetPelletSpeed(uint8_t speed_mps)
 {
-    bullet_speed = speed_mps;
+    pellet_speed = speed_mps;
 }
 
 void RmVisionLink_RequestTrackerReset(void)
@@ -350,7 +350,7 @@ bool RmVisionLink_IsOnline(void)
     peer_online = RmVisionLinkState_IsOnline(&link_state);
     RmCritical_Exit(state);
 
-    /* 在线只回答“合法帧是否仍在到达”，不要求自瞄开启或 TRACKING。 */
+    /* 在线只回答“合法帧是否仍在到达”，不要求自动跟随开启或 TRACKING。 */
     return peer_online && DaemonIsOnline(vision_daemon);
 }
 

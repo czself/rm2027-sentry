@@ -127,6 +127,22 @@ bool Gimbal_GetBenchYawReference(float *yaw_deg);
 bool Gimbal_SetVisionLatencyMs(float delay_ms);
 bool Gimbal_GetVisionLatencyMs(float *delay_ms);
 
+/** Target world-angle velocity lead (VL, 0..150 ms; not persisted).
+ *  Zero disables fixed lead, flight-time lead and inter-frame extrapolation.
+ *  Updates invalidate the latched reference without sampling the frame again. */
+bool Gimbal_SetVisionTargetLeadMs(float lead_ms);
+bool Gimbal_GetVisionTargetLeadMs(float *lead_ms);
+
+/** Online projectile elevation compensation (BC command; not persisted).
+ *  Disabled by default for optical alignment. speed_override_mps=0 uses the
+ *  current referee/fallback speed; otherwise accepts 5..100 m/s. Drag is 0..0.5
+ *  per metre. Updating these values invalidates the latched visual reference.
+ *  Returns false on invalid arguments or when vision is compiled out. */
+bool Gimbal_SetVisionBallisticComp(bool enable, float speed_override_mps,
+                                   float drag_k_per_m);
+bool Gimbal_GetVisionBallisticComp(bool *enable, float *speed_override_mps,
+                                   float *drag_k_per_m);
+
 /** Online pitch static torque feedforward tuning (bench only; not persisted).
  *  ff = clamp(gravity_gain * cos(pitch - horizontal_deg)
  *             + spring_gain_per_deg * (pitch - horizontal_deg),
@@ -141,8 +157,8 @@ bool Gimbal_GetPitchGravityFf(float *gravity_gain,
                               float *horizontal_deg,
                               float *spring_gain_per_deg);
 
-/** Vision aim trim in degrees: shifts the latched vision target to center the
- *  camera optical axis (red principal-point marker) on the armor center.
+/** Vision align trim in degrees: shifts the latched vision target to center the
+ *  camera optical axis (red principal-point marker) on the panel center.
  *  Bench-only; positive pitch looks down, positive yaw looks right. */
 bool Gimbal_SetVisionAimTrim(float pitch_deg, float yaw_deg);
 bool Gimbal_GetVisionAimTrim(float *pitch_deg, float *yaw_deg);

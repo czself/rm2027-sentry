@@ -13,12 +13,12 @@ typedef struct {
     uint16_t robot_id;
     uint8_t robot_color;          /* 0=红 1=蓝，取自 robot_id>10 */
     uint16_t chassis_power_limit;
-    uint16_t shooter_heat_limit;
-    uint16_t shooter_heat;
+    uint16_t delivery_heat_limit;
+    uint16_t delivery_heat;
     uint16_t allowance_17mm;
-    float shoot_initial_speed;
+    float deliver_initial_speed;
     uint8_t power_management_chassis_output;
-    uint8_t power_management_shooter_output;
+    uint8_t power_management_delivery_output;
 } MinimalRefereeData_t;
 
 #endif /* ROBOT_REFEREE_TYPES_H */

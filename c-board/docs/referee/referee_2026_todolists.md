@@ -32,13 +32,13 @@
 
 目标：
 
-1. 将 `PowerHeatData`、`GameRobotState`、`ProjectileAllowance` 等接入底盘/发射控制策略。
+1. 将 `PowerHeatData`、`GameRobotState`、`PelletAllowance` 等接入底盘/投送控制策略。
 2. 最少实现“超限降额”保护，不仅仅解析数据。
 
 建议修改位置：
 
 1. `applications/robot/chassis/chassis.c`（功率/缓冲能量限幅）
-2. `applications/robot/shoot/shoot.c`（发弹节流/热量保护）
+2. `applications/robot/deliver/deliver.c`（发弹节流/热量保护）
 
 验收标准：
 

@@ -15,7 +15,7 @@
 #include "input.h"
 #include "chassis.h"
 #include "gimbal.h"
-#include "shoot.h"
+#include "deliver.h"
 #include "ins_task.h"
 #include "rm_time.h"
 #include "utils.h"
@@ -113,7 +113,7 @@ static void __attribute__((unused)) MinimalDebug_TextPeriodic(void)
         (unsigned)g_robot.initialized,
         Chassis_IsHealthy() ? 1U : 0U,
         Gimbal_IsHealthy() ? 1U : 0U,
-        Shoot_IsHealthy() ? 1U : 0U,
+        Deliver_IsHealthy() ? 1U : 0U,
         INS_IsReady() ? 1U : 0U,
         (unsigned)remote.type,
         (unsigned)g_robot.input.online,
@@ -124,7 +124,7 @@ static void __attribute__((unused)) MinimalDebug_TextPeriodic(void)
 
 #if MINIMAL_DEBUG_MOD_INPUT
     MinimalDebug_LogEventInput(
-        "remote=%u link=%u valid=%u fs=%u seq=%lu sm=0x%02lx mode=%u fire=%u gate=%u safe=%u edge=%u estop=%u sw=(%u,%u,%u,%u) axis=(%d,%d,%d,%d) intent(x=%ld y=%ld r=%ld yaw=%ld pitch=%ld)",
+        "remote=%u link=%u valid=%u fs=%u seq=%lu sm=0x%02lx mode=%u deliver=%u gate=%u safe=%u edge=%u estop=%u sw=(%u,%u,%u,%u) axis=(%d,%d,%d,%d) intent(x=%ld y=%ld r=%ld yaw=%ld pitch=%ld)",
         (unsigned)remote.type,
         (unsigned)remote.link_online,
         (unsigned)remote.data_valid,
@@ -132,7 +132,7 @@ static void __attribute__((unused)) MinimalDebug_TextPeriodic(void)
         (unsigned long)remote.sample_sequence,
         (unsigned long)remote.switch_valid_mask,
         (unsigned)g_robot.input.control_mode,
-        (unsigned)g_robot.input.fire_mode,
+        (unsigned)g_robot.input.deliver_mode,
         (unsigned)g_robot.input.operator_enable_request,
         (unsigned)g_robot.input.operator_safe_position,
         (unsigned)g_robot.input.operator_arm_event,
@@ -179,13 +179,13 @@ static void __attribute__((unused)) MinimalDebug_TextPeriodic(void)
                                 (long)(Gimbal_GetPitchGravityFeedforward()));
 #endif
 
-#if MINIMAL_DEBUG_MOD_SHOOT
+#if MINIMAL_DEBUG_MOD_DELIVER
     MinimalDebug_LogEventShoot("state=%u loader_ref=%ld loader_fdb=%ld pend=%u act=%u",
-                               (unsigned)Shoot_GetState(),
-                               (long)(Shoot_GetLoaderRef()),
-                               (long)(Shoot_GetLoaderFeedback()),
-                               (unsigned)Shoot_GetPendingShots(),
-                               (unsigned)Shoot_IsSingleActive());
+                               (unsigned)Deliver_GetState(),
+                               (long)(Deliver_GetLoaderRef()),
+                               (long)(Deliver_GetLoaderFeedback()),
+                               (unsigned)Deliver_GetPendingDeliveries(),
+                               (unsigned)Deliver_IsSingleActive());
 #endif
 #endif
 }
@@ -296,8 +296,8 @@ void MinimalDebug_PublishVofaFrame(void)
     ch[11] = Gimbal_GetPitchSpeedFdb();
     ch[12] = Gimbal_GetYawOffsetLogicDeg();
     ch[13] = Gimbal_GetPitchTargetAngle();
-    ch[14] = Shoot_GetLoaderRef();
-    ch[15] = Shoot_GetLoaderFeedback();
+    ch[14] = Deliver_GetLoaderRef();
+    ch[15] = Deliver_GetLoaderFeedback();
 
     memcpy(txbuf, ch, sizeof(ch));
     memcpy(txbuf + sizeof(ch), tail, sizeof(tail));

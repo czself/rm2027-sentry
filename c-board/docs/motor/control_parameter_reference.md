@@ -38,7 +38,7 @@
 | Pitch 目标推进 | `GIMBAL_PITCH_MAX_SPEED_DEG_S` | 满摇杆 `540 deg/s` |
 | Pitch 软限位 | `GIMBAL_PITCH_MIN/MAX_DEG` | 抬头 `-30 deg`，低头 `20 deg` |
 | 摩擦轮 | `FRICTION_TARGET_SPEED_RAD_S` | M3508 直驱 `-523.599 rad/s = -5000 rpm` |
-| 连发射频 | `LOADER_CONTINUOUS_SHOTS_PER_S` | `5 发/s` |
+| 连投送频 | `LOADER_CONTINUOUS_DELIVERIES_PER_S` | `5 发/s` |
 | 连发电机速度 | `LOADER_CONTINUOUS_SPEED_DEG_S` | M2006 转子 `8100 deg/s = 1350 rpm` |
 | 单发步进 | `LOADER_ANGLE_STEP` | P36 电机侧 `1620 deg/发` |
 
@@ -46,7 +46,7 @@
 
 | 参数 | 作用 | 重点 |
 | --- | --- | --- |
-| `MAIN_LOOP_PERIOD_MS=20` | 输入映射、底盘、云台、发射状态机周期 | 改动会影响目标积分、稳定计数和斜坡步长 |
+| `MAIN_LOOP_PERIOD_MS=20` | 输入映射、底盘、云台、投送状态机周期 | 改动会影响目标积分、稳定计数和斜坡步长 |
 | `ROBOT_INS_TASK_PERIOD_MS=1` | IMU 更新周期 | Yaw/Pitch 使用该任务发布的姿态和角速度 |
 | `ROBOT_MOTOR_TASK_PERIOD_MS=5` | 所有 DJI PID 计算周期 | PID 的 Ki/Kd 使用实际 `dt`，不能复制无 `dt` 工程参数 |
 | `ROBOT_MOTOR_COMMAND_TIMEOUT_MS=100` | 应用命令租约 | 控制任务超过 100 ms 不续命时，电机任务独立清零 |
@@ -159,7 +159,7 @@ Pitch 始终使用 `ANGLE -> SPEED` 串级；摇杆只推进有限角度目标�
 Pitch 抬头后缓慢下掉时，先观察速度积分是否长期接近 `PITCH_SPEED_I_MAX`。负载明显增加后
 应重新标定重力前馈，而不是持续提高位置 P 或积分上限。
 
-## 6. 发射参数
+## 6. 投送参数
 
 ### 6.1 摩擦轮
 
@@ -169,16 +169,16 @@ Pitch 抬头后缓慢下掉时，先观察速度积分是否长期接近 `PITCH_
 FRICTION_TARGET_SPEED_RAD_S = -523.5988 rad/s = -5000 rpm
 ```
 
-负号只对应本车安装方向，弹速由绝对值决定。`FRICTION_SPEED_SLEW_RAD_S_PER_MS=0.75`
+负号只对应本车安装方向，投送速度由绝对值决定。`FRICTION_SPEED_SLEW_RAD_S_PER_MS=0.75`
 使目标约用 `698 ms` 从 0 升到 5000 rpm。
 
 当前速度环为 `Kp=47.74648, Ki=0, Kd=0, MaxOut=8000`。实机数据平均约 4969 rpm，
 波动较小且无输出饱和；现阶段不需要为不到 1% 的静差增加积分。
 
-拨弹就绪条件为：命令达到最终值 98%，双轮速度误差均不超过 8%，持续 150 ms。已经
-就绪后，误差超过 25% 持续 60 ms 才撤销，避免弹丸冲击造成单帧误停。
+供料就绪条件为：命令达到最终值 98%，双轮速度误差均不超过 8%，持续 150 ms。已经
+就绪后，误差超过 25% 持续 60 ms 才撤销，避免投送体冲击造成单帧误停。
 
-### 6.2 M2006 P36 拨弹
+### 6.2 M2006 P36 供料
 
 当前机构是 P36、八槽拨盘：
 
@@ -190,7 +190,7 @@ FRICTION_TARGET_SPEED_RAD_S = -523.5988 rad/s = -5000 rpm
 
 所以：
 
-- 改连发快慢，优先改 `LOADER_CONTINUOUS_SHOTS_PER_S`；
+- 改连发快慢，优先改 `LOADER_CONTINUOUS_DELIVERIES_PER_S`；
 - 改拨盘槽数或减速箱，改 `LOADER_OUTPUT_STEP_DEG` 或 `LOADER_GEAR_RATIO`；
 - 方向错误只改 `LOADER_DIRECTION_SIGN`，不要同时反向 PID 或遥控输入；
 - `LOADER_CONTINUOUS_SPEED_DEG_S` 和 `LOADER_ANGLE_STEP` 都是派生量。
@@ -205,7 +205,7 @@ FRICTION_TARGET_SPEED_RAD_S = -523.5988 rad/s = -5000 rpm
 
 ### 6.3 单发触发与卡弹保护
 
-单发的一次性语义属于发射执行层：SC 中位且 SD 上位时消费一次稳定电平；SD 保持上位
+单发的一次性语义属于投送执行层：SC 中位且 SD 上位时消费一次稳定电平；SD 保持上位
 不会重复，回到下位后才重新允许下一发。遥控适配器的单帧 `pressed` 只用于诊断。
 
 连发卡弹判定同时要求：目标超过正常值 60%、实际速度低于 `360 deg/s=60 rpm`、输出超过
@@ -220,9 +220,9 @@ FRICTION_TARGET_SPEED_RAD_S = -523.5988 rad/s = -5000 rpm
 4. 单独调稳 Yaw IMU 速度环和角度保持，再调底盘跟随与小陀螺前馈。
 5. Pitch 先确认方向、软限位和 IMU 目标一致，再调串级 PID，最后标定重力补偿。
 6. 分别验证左右摩擦轮，再验证 Loader 空载连发。
-7. 用发射状态通道确认单发请求进入状态机，再切 Loader 通道调单发位置串级。
+7. 用投送状态通道确认单发请求进入状态机，再切 Loader 通道调单发位置串级。
 8. 最后带弹验证射频、摩擦轮掉速、卡弹反转、温升和长时间运行。
 
 当前 UART6 组帧入口及各 Getter 的字段定义见
 [机器人正式固件调参遥测](../debug/tuning_telemetry.md)。调某个模块时只切换 Getter，
-不要把发射状态、IMU 和通用电机 PID 混入同一个可复用电机通道函数。
+不要把投送状态、IMU 和通用电机 PID 混入同一个可复用电机通道函数。

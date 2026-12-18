@@ -21,23 +21,23 @@
 
 | 侧 | 职责 |
 | --- | --- |
-| 上位机 | 相机取流、装甲板识别、PnP 解算、目标跟踪（EKF）、发布目标状态、弹道解算 |
-| 下位机 | 云台角度闭环、限幅与软限位、发射控制、安全门控 |
+| 上位机 | 相机取流、目标板识别、PnP 解算、目标跟踪（EKF）、发布目标状态、弹道解算 |
+| 下位机 | 云台角度闭环、限幅与软限位、投送控制、安全门控 |
 
 **下位机不做图像处理，上位机不做云台闭环。** 上位机输出目标的完整运动状态
-（位置、速度、自转角速度、多装甲板几何），下位机负责把它变成云台角度目标的
+（位置、速度、自转角速度、多目标板几何），下位机负责把它变成云台角度目标的
 限幅推进。
 
-### 1.2 自瞄模式下的行为边界
+### 1.2 自动跟随模式下的行为边界
 
-自瞄开启后，**只有云台角度目标由视觉接管**，其余全部保持手动遥控不变：
+自动跟随开启后，**只有云台角度目标由视觉接管**，其余全部保持手动遥控不变：
 
-| 子系统 | 自瞄开启后 |
+| 子系统 | 自动跟随开启后 |
 | --- | --- |
 | 云台 Yaw / Pitch 角度目标 | **视觉接管**（仅 Yaw 处于角度保持态时） |
 | 云台 PID 环路、限幅、软限位、前馈 | 完全复用，不改 |
 | 底盘（平移、跟随、小陀螺） | 不变，仍由遥控驱动 |
-| 发射（摩擦轮、单发、连发、卡弹恢复） | 不变，仍由 SC/SD 驱动 |
+| 投送（摩擦轮、单发、连发、卡弹恢复） | 不变，仍由 SC/SD 驱动 |
 | 安全状态机、任务健康、命令租约 | 完全不变 |
 | 摇杆对云台的微调 | **当前不启用**，仅预留字段（见 §3.1 bit3） |
 
@@ -46,7 +46,7 @@
 
 **接管的前置条件**（任一不满足即退回手动保持）：
 
-1. `ROBOT_CONTROL_AUTO_AIM`——遥控 SB 拨中位；
+1. `ROBOT_CONTROL_AUTO_ALIGN`——遥控 SB 拨中位；
 2. 链路在线——`250 ms` 内收到过 CRC 有效的目标帧；
 3. `TRACKING = 1`——跟踪器已收敛；
 4. 全部浮点字段有限——非 NaN / Inf；
@@ -54,7 +54,7 @@
 
 ### 1.3 坐标系：跟踪器输出必须为云台系
 
-上位机 `armor_tracker` 的 `target_frame` 参数**必须配置为 `gimbal_link`**，不得
+上位机 `panel_tracker` 的 `target_frame` 参数**必须配置为 `gimbal_link`**，不得
 使用 `odom`。
 
 理由：
@@ -186,7 +186,7 @@ pitch_delta_deg = -atan2(z, sqrt(x²+y²)) * 180/pi // 当前云台系下的相�
 5A 12 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 E5 C8
 ```
 
-**遥测帧（flags=0x0005, seq=1234, bullet=15, yaw=45.5, pitch=-12.25, roll=1.5）**
+**遥测帧（flags=0x0005, seq=1234, pellet=15, yaw=45.5, pitch=-12.25, roll=1.5）**
 
 ```text
 5A 12 05 00 D2 04 0F 00 00 00 36 42 00 00 44 C1 00 00 C0 3F 62 C1
@@ -220,7 +220,7 @@ A6 10 01 00 34 12 00 00 00 3F 00 00 80 BE CD CC CC 3D 60 DB
 | 1 | `u8` | `len` | `18` |
 | 2 | `u16` | `flags` | 见 §3.1 |
 | 4 | `u16` | `seq` | 帧序号，每帧 +1，回绕后从 0 继续 |
-| 6 | `u8` | `bullet_speed` | 弹速，单位 m/s，整数 |
+| 6 | `u8` | `pellet_speed` | 投送速度，单位 m/s，整数 |
 | 7 | `u8` | `reserved` | 保留，**必须写 0** |
 | 8 | `f32` | `yaw` | 云台 IMU 累计 Yaw，deg |
 | 12 | `f32` | `pitch` | 云台 IMU Pitch，deg（REP-103，抬头为正） |
@@ -233,15 +233,15 @@ A6 10 01 00 34 12 00 00 00 3F 00 00 80 BE CD CC CC 3D 60 DB
 
 | 位 | 名称 | 说明 |
 | ---: | --- | --- |
-| 0 | `ENEMY_COLOR` | 0 = 红方，1 = 蓝方。上位机据此选择识别颜色 |
+| 0 | `RIVAL_COLOR` | 0 = 红方，1 = 蓝方。上位机据此选择识别颜色 |
 | 1 | `RESET_TRACKER` | 1 = 请求上位机清空跟踪器状态 |
-| 2 | `AUTO_AIM_ENABLE` | 1 = 自瞄模式已开启，上位机应更新并下发目标 |
+| 2 | `AUTO_ALIGN_ENABLE` | 1 = 自动跟随模式已开启，上位机应更新并下发目标 |
 | 3 | `MANUAL_TRIM_ENABLE` | 预留：操作手摇杆微调是否叠加到视觉角度目标 |
-| 4 | `FIRE_MODE_AUTO` | 预留：请求上位机允许自动开火判定 |
+| 4 | `DELIVER_MODE_AUTO` | 预留：请求上位机允许自动投送判定 |
 | 5 | `NAV_ACTIVE` | 1 = C 板已接受上位机 `0xA6` NAV 接管 |
 | 6–15 | — | 保留，**必须写 0** |
 
-> `AUTO_AIM_ENABLE` 是**安全关键位**。下位机在自瞄未开启时置 0，并且**同时
+> `AUTO_ALIGN_ENABLE` 是**安全关键位**。下位机在自动跟随未开启时置 0，并且**同时
 > 在接收侧硬性拒收目标帧**——不等上位机配合，避免上位机异常时干扰手动云台。
 > 上位机应尊重该位：收到 0 后停止下发有效目标。
 
@@ -261,14 +261,14 @@ A6 10 01 00 34 12 00 00 00 3F 00 00 80 BE CD CC CC 3D 60 DB
 `odom → gimbal_link` 的 TF，并据 `detect_color` / `reset_tracker` 调整识别参数。
 由于 §1.3 要求跟踪器工作在 `gimbal_link` 系，这些 TF 现在仅用于可视化。
 
-### 3.3 弹速
+### 3.3 投送速度
 
-`bullet_speed` 为整数 m/s，由下位机从 `ROBOT_BULLET_SPEED_MPS` 推导（当前摩擦轮
+`pellet_speed` 为整数 m/s，由下位机从 `ROBOT_PELLET_SPEED_MPS` 推导（当前摩擦轮
 目标对应约 15 m/s 量级，**需实测标定**）。上位机用它做弹道预补偿的可视化。
 
-### 3.4 敌方颜色来源
+### 3.4 目标颜色来源
 
-调试阶段 `ROBOT_ENEMY_COLOR` 为常量 0（红方）。裁判系统启用后应改为从比赛信息
+调试阶段 `ROBOT_RIVAL_COLOR` 为常量 0（红方）。裁判系统启用后应改为从比赛信息
 读取；该改动只涉及 `robot_app.c` 中的一次赋值，不影响协议。
 
 ## 4. 目标帧：上位机 → MCU
@@ -291,12 +291,12 @@ A6 10 01 00 34 12 00 00 00 3F 00 00 80 BE CD CC CC 3D 60 DB
 | 34 | `f32` | `v_yaw` | 目标自转角速度，rad/s |
 | 38 | `f32` | `r1` | 半径 1，m |
 | 42 | `f32` | `r2` | 半径 2，m |
-| 46 | `f32` | `dz` | 上下装甲板高度差，m |
+| 46 | `f32` | `dz` | 上下目标板高度差，m |
 | 50 | `u16` | `crc16` | 小端 |
 
-字段语义直接对应 `auto_aim_interfaces/msg/Target`，上位机侧只做搬运，不做变换。
+字段语义直接对应 `auto_align_interfaces/msg/Target`，上位机侧只做搬运，不做变换。
 
-> 上游 `SendPacket` 的位域顺序为 `tracking(1) | id(3) | armors_num(3) |
+> 上游 `SendPacket` 的位域顺序为 `tracking(1) | id(3) | panels_num(3) |
 > reserved(1)`，与下表一致。`seq` 是本次新增字段（上游无），插入在 `flags`
 > 之后；上位机需同步更新结构体。
 
@@ -306,8 +306,8 @@ A6 10 01 00 34 12 00 00 00 3F 00 00 80 BE CD CC CC 3D 60 DB
 | ---: | --- | --- |
 | 0 | `TRACKING` | 1 = 跟踪器已收敛，本帧目标有效 |
 | 1–3 | `TARGET_ID` | 目标编号，见 §4.2 |
-| 4–6 | `ARMORS_NUM` | 装甲板数量，见 §4.3 |
-| 7 | `FIRE_ADVICE` | 预留：上位机判定当前可命中 |
+| 4–6 | `PANELS_NUM` | 目标板数量，见 §4.3 |
+| 7 | `DELIVER_ADVICE` | 预留：上位机判定当前可命中 |
 | 8–15 | — | 保留，**必须写 0** |
 
 ### 4.2 `TARGET_ID`
@@ -317,11 +317,11 @@ A6 10 01 00 34 12 00 00 00 3F 00 00 80 BE CD CC CC 3D 60 DB
 | 值 | 含义 |
 | ---: | --- |
 | 0 | 前哨站 outpost |
-| 1–5 | 敌方 1–5 号（英雄 / 工程 / 步兵） |
+| 1–5 | 目标 1–5 号（英雄 / 工程 / 步兵） |
 | 6 | 哨兵 guard |
 | 7 | 基地 base |
 
-### 4.3 `ARMORS_NUM`
+### 4.3 `PANELS_NUM`
 
 | 值 | 含义 |
 | ---: | --- |
@@ -334,16 +334,16 @@ A6 10 01 00 34 12 00 00 00 3F 00 00 80 BE CD CC CC 3D 60 DB
 
 ### 4.4 双半径与高度差
 
-仅 `ARMORS_NUM = 4` 时有效。常规机器人四块装甲板构成两层，`r1`/`r2` 为两层
-各自的半径，`dz` 为两层的高度差。`ARMORS_NUM = 2` 或 `3` 时只有 `r1` 有效，
+仅 `PANELS_NUM = 4` 时有效。常规机器人四块目标板构成两层，`r1`/`r2` 为两层
+各自的半径，`dz` 为两层的高度差。`PANELS_NUM = 2` 或 `3` 时只有 `r1` 有效，
 `r2 = r1`，`dz = 0`。
 
-上位机侧 `tracker.cpp` 已正确处理：`another_r` 在非 4 装甲板时等于 `r`，
-`dz` 在非 4 装甲板时保持 0。
+上位机侧 `tracker.cpp` 已正确处理：`another_r` 在非 4 目标板时等于 `r`，
+`dz` 在非 4 目标板时保持 0。
 
 ### 4.5 发送频率
 
-上位机在 `armor_tracker` 每次输出 `/tracker/target` 时触发发送，**频率跟随相机
+上位机在 `panel_tracker` 每次输出 `/tracker/target` 时触发发送，**频率跟随相机
 帧率**（典型 60–120 Hz），非严格定频。下位机按 §7.1 的超时策略处理抖动，
 并在 20 ms 控制周期内对参考做限幅推进，因此高于 50 Hz 的目标帧不会导致过冲。
 
@@ -377,7 +377,7 @@ A6 10 01 00 34 12 00 00 00 3F 00 00 80 BE CD CC CC 3D 60 DB
   出现在 `chassis.c` 的 NAV 分支。
 - C 板仍执行自己的平移/旋转限幅、死区、低通、功率缩放与电机限幅；上位机
   不得把本协议当作绕过安全层的直通通道。
-- NAV 只叠加在遥控 SB 中位（`ROBOT_CONTROL_AUTO_AIM`）上；SA 下位、急停、
+- NAV 只叠加在遥控 SB 中位（`ROBOT_CONTROL_AUTO_ALIGN`）上；SA 下位、急停、
   摇杆接管、链路超时任一发生立即退出。退出后锁存，必须把 SB 拨离中位再回
   中位才能重新进入。
 - 新鲜度上限 `RM_VISION_LINK_NAV_TIMEOUT_MS = 100 ms`；超时后 C 板退出 NAV。
@@ -390,7 +390,7 @@ A6 10 01 00 34 12 00 00 00 3F 00 00 80 BE CD CC CC 3D 60 DB
 
 ## 5. 坐标与方向约定
 
-本节为**不可协商项**。任一侧违反都会导致自瞄打反方向。
+本节为**不可协商项**。任一侧违反都会导致自动跟随打反方向。
 
 ### 5.1 云台系定义
 
@@ -465,7 +465,7 @@ IEEE-754 位模式（指数域全 1 即非有限），纯整数运算不受快�
 #define VISION_BAUDRATE                 921600U /* [固定] 与上位机一致，8N1 */
 #define VISION_ONLINE_TIMEOUT_MS        250U    /* [保护] 无有效目标帧则视觉离线 */
 #define VISION_STARTUP_GRACE_MS         3000U   /* [保护] 启动宽限 */
-#define VISION_STATUS_LOG_PERIOD_MS     1000U   /* [核心-调试] 自瞄状态打印周期 */
+#define VISION_STATUS_LOG_PERIOD_MS     1000U   /* [核心-调试] 自动跟随状态打印周期 */
 ```
 
 互斥与冲突检查（全部为编译期 `#error`）：
@@ -523,22 +523,22 @@ Flash 只多 32 B（`robot_config.h` 里的联锁 `#error` 与常量不产生代
 机制一致，并带 `VISION_STARTUP_GRACE_MS = 3000 ms` 启动宽限。
 
 **目标帧率可达 120 Hz 且非定频，因此超时值刻意取得比遥控链路宽松**
-（遥控为 100 ms）：宁可晚一点退出自瞄，也不要因相机偶发丢帧导致云台在
+（遥控为 100 ms）：宁可晚一点退出自动跟随，也不要因相机偶发丢帧导致云台在
 视觉与手动之间反复切换。
 
 ### 7.2 降级行为
 
 **视觉离线不等于整车停机。** 这是与现有安全策略的关键差异，必须明确：
 
-| 条件 | 云台行为 | 底盘 / 发射 / 安全 |
+| 条件 | 云台行为 | 底盘 / 投送 / 安全 |
 | --- | --- | --- |
-| 自瞄未开启（SB 非中位） | 手动控制 | 不变 |
-| 自瞄开启，视觉在线，`TRACKING = 1` | 视觉角度目标 | 不变 |
-| 自瞄开启，视觉在线，`TRACKING = 0` | 保持当前角度 | 不变 |
-| 自瞄开启，视觉离线（超时） | **退回手动控制** | 不变 |
+| 自动跟随未开启（SB 非中位） | 手动控制 | 不变 |
+| 自动跟随开启，视觉在线，`TRACKING = 1` | 视觉角度目标 | 不变 |
+| 自动跟随开启，视觉在线，`TRACKING = 0` | 保持当前角度 | 不变 |
+| 自动跟随开启，视觉离线（超时） | **退回手动控制** | 不变 |
 | 遥控离线 / SA 下位 / 关键任务故障 | 停机 | 停机（现有策略） |
 
-自瞄失效**只影响云台**。底盘、发射、安全门完全按现有逻辑运行。
+自动跟随失效**只影响云台**。底盘、投送、安全门完全按现有逻辑运行。
 `RmVisionLink` 的离线回调**不重启串口接收**，与裁判/遥控的离线回调行为不同。
 
 ### 7.3 角度目标合法性
@@ -546,7 +546,7 @@ Flash 只多 32 B（`robot_config.h` 里的联锁 `#error` 与常量不产生代
 下位机在把视觉角度写入云台参考前必须校验（均已实现）：
 
 - 浮点为有限值（非 NaN / Inf），使用位模式检查（§5.3）；
-- 自瞄未开启时直接拒收，不依赖上位机配合（§3.1）；
+- 自动跟随未开启时直接拒收，不依赖上位机配合（§3.1）；
 - 视觉角度参考**按相对增量推进**，不是绝对赋值（§1.3.1）；
 - 单周期推进量限幅 `VISION_MAX_RATE_DEG_S` / `VISION_MAX_RATE_PITCH_DEG_S`，
   并进一步夹到手动满摇杆速度以内；
@@ -586,9 +586,9 @@ Flash 只多 32 B（`robot_config.h` 里的联锁 `#error` 与常量不产生代
 
 | 文件 | 改动 | 状态 |
 | --- | --- | --- |
-| `rm_serial_driver/include/rm_serial_driver/packet.hpp` | 按 §3/§4 重排两个结构体，加 `length`/`seq`/`bullet_speed`/`reserved`，加位域访问器与 `static_assert` 布局断言 | ✅ |
-| `rm_serial_driver/src/rm_serial_driver.cpp` | `receiveData()` 改为按帧头 + `length` 字段分段读帧，CRC 失败逐字节重同步，删除已不存在的 `aim_xyz` 引用；`sendData()` 填充 `seq`，位域改用 `set_*()`，降低日志等级 | ✅ |
-| `rm_serial_driver/include/rm_serial_driver/rm_serial_driver.hpp` | 增加 `send_seq_` / `last_receive_seq_` / `have_received_packet_` / `crc_errors_` / `dropped_packets_` / `auto_aim_was_enabled_` | ✅ |
+| `rm_serial_driver/include/rm_serial_driver/packet.hpp` | 按 §3/§4 重排两个结构体，加 `length`/`seq`/`pellet_speed`/`reserved`，加位域访问器与 `static_assert` 布局断言 | ✅ |
+| `rm_serial_driver/src/rm_serial_driver.cpp` | `receiveData()` 改为按帧头 + `length` 字段分段读帧，CRC 失败逐字节重同步，删除已不存在的 `align_xyz` 引用；`sendData()` 填充 `seq`，位域改用 `set_*()`，降低日志等级 | ✅ |
+| `rm_serial_driver/include/rm_serial_driver/rm_serial_driver.hpp` | 增加 `send_seq_` / `last_receive_seq_` / `have_received_packet_` / `crc_errors_` / `dropped_packets_` / `auto_align_was_enabled_` | ✅ |
 | `rm_serial_driver/config/serial_driver.yaml` | `baud_rate: 921600`，注释 udev 别名建议 | ✅ |
 | `rm_gimbal_description/urdf/rm_gimbal.urdf.xacro` | 删除 `odom` link 与 `floating` 的 `gimbal_joint`，`gimbal_link` 成为根 | ✅ |
 | `rm_vision_bringup/config/node_params.yaml` | `target_frame: gimbal_link`；`serial_driver` 段同步 921600 | ✅ |
@@ -596,7 +596,7 @@ Flash 只多 32 B（`robot_config.h` 里的联锁 `#error` 与常量不产生代
 | `rm_vision_bringup/launch/common.py` | 同步改名引用 | ✅ |
 | `rm_serial_driver/include/rm_serial_driver/crc.hpp` / `src/crc.cpp` | **未改**，算法已验证一致 | ✅ |
 
-`armor_detector`、`armor_tracker`、`auto_aim_interfaces`、`ros2_hik_camera`
+`panel_detector`、`panel_tracker`、`auto_align_interfaces`、`ros2_hik_camera`
 **完全未改**。
 
 #### 8.2.1 关键实现约束
@@ -609,11 +609,11 @@ Flash 只多 32 B（`robot_config.h` 里的联锁 `#error` 与常量不产生代
 - **CRC 失败必须逐字节重同步**：只丢帧头这一个字节，让下一个 `0x5A` 重新成为候选起点。
   丢弃整帧会让恰好出现在载荷内的伪帧头连带吞掉紧随的真实帧。这与下位机
   `RmVisionRx_Push()` 的策略一致。
-- **`aiming_point_` 保留但无数据源**：本协议遥测帧不带瞄准点（弹道解算在下位机内部）。
-  上游按 `aim_x/aim_y/aim_z` 发布 Marker 的代码已删除，Marker 初始化保留供日后扩展。
+- **`aligning_point_` 保留但无数据源**：本协议遥测帧不带跟随点（弹道解算在下位机内部）。
+  上游按 `align_x/align_y/align_z` 发布 Marker 的代码已删除，Marker 初始化保留供日后扩展。
 - 上游源码有两处**重复/无用代码**已顺带清理：`sendData()` 里 id 映射表中
   `{"1", 1}` 重复出现两次（`std::map` 初始化列表静默忽略后者）；
-  `ReceivePacket` 的 `aim_x/aim_y/aim_z` 三个字段本协议不存在，相关 Marker 发布
+  `ReceivePacket` 的 `align_x/align_y/align_z` 三个字段本协议不存在，相关 Marker 发布
   代码已删除。
 
 #### 8.2.2 设备名
@@ -639,7 +639,7 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{serial}=="XXXX", SYMLINK+="rm_v
 
 > ⚠️ `camera_joint` 的 `xyz` / `rpy` 当前仍是上游默认值
 > （`0.08 0 0.065` / `0 0 3.14159265`，见 `launch_params.yaml`）。
-> **该外参直接决定自瞄精度，必须实车标定后才能上机。**
+> **该外参直接决定自动跟随精度，必须实车标定后才能上机。**
 
 ## 9. 实现状态
 
@@ -652,12 +652,12 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{serial}=="XXXX", SYMLINK+="rm_v
 | 串口端点、守护、目标缓存 | `components/devices/vision/vision_link.c/.h` |
 | 在线/目标可用性状态机 | `components/devices/vision/vision_link_state.c/.h` |
 | 视觉初始化失败回滚 | `platform/stm32f4/usart/bsp_usart.c` 的 `USARTUnregister()`；DMA 无法停止时保留端点并让链路保持静默 |
-| 云台自瞄接管与降级 | `applications/robot/gimbal/gimbal.c` |
+| 云台自动跟随接管与降级 | `applications/robot/gimbal/gimbal.c` |
 | 方位/仰角解算（可测） | `applications/robot/gimbal/gimbal_units.h` |
 | 编译期配置与互斥检查 | `applications/robot/config/robot_config.h` |
 | 应用层接线 | `applications/robot/robot_app.c` |
 | 主机测试（协议，114 项断言） | `tests/host/vision_protocol_test.c` |
-| 主机测试（自瞄解算，46 项断言） | `tests/host/vision_aim_test.c` |
+| 主机测试（自动跟随解算，46 项断言） | `tests/host/vision_align_test.c` |
 | 主机测试（在线/目标状态边沿） | `tests/host/vision_link_state_test.c` |
 | 构建接入 | `components/CMakeLists.txt`（`rm_components_runtime`） |
 | 主机测试注册 | `tests/host/CMakeLists.txt` |
@@ -691,7 +691,7 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{serial}=="XXXX", SYMLINK+="rm_v
 | 目标 `z` 是米却被当成角度用 | 写测试时核对字段单位 | 改为 `atan2(z, sqrt(x²+y²))` 换算仰角，并加水平距离下限 |
 | 用 `WrapAngleDeg180` 推进 Yaw 参考 | 核对 `attitude.YawTotalAngle` 语义 | 改为多圈累加 `Gimbal_AdvanceAngleRefDeg()`，加回归测试 |
 | 新增的 `Gimbal_TargetYawReferenceDeg` 继承了 `isfinite()` 缺陷 | `-Ofast` 下 `Inf y -> hold` 断言失败 | 改用位模式 `Gimbal_FloatIsFinite()` |
-| 自瞄开关存在竞态：控制任务刚关闭自瞄，接收回调仍写入可用目标 | 代码审查 | 开关判定与目标写入合入同一临界区 |
+| 自动跟随开关存在竞态：控制任务刚关闭自动跟随，接收回调仍写入可用目标 | 代码审查 | 开关判定与目标写入合入同一临界区 |
 | CRC 失败时丢弃整帧会吞掉紧随其后的真帧起始 | `test_stream_garbage_resync` 失败 | 改为丢弃 1 字节逐字节重同步 |
 | `IsOnline()` 被目标有效性绑死，手动模式无法反映对端在线 | 状态审计 + 边沿测试 | 拆分在线/目标状态机，合法帧仍喂守护 |
 | 视觉 daemon 注册失败会遗留已启动的 UART DMA 端点 | 初始化路径审计 | 增加 `USARTUnregister()` 启动回滚 |
@@ -733,8 +733,8 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{serial}=="XXXX", SYMLINK+="rm_v
       并在电机阶段派发入站事件；
 - [ ] 诊断/调参遥测的 64 通道里加一路数值化视觉状态（当前只有文本日志）
 - [ ] `camera_joint` 外参实车标定（**上机前必须完成**）
-- [ ] 弹速 `ROBOT_BULLET_SPEED_MPS` 实测标定
-- [ ] 实板联调：收发、延迟、降级行为、自瞄跟随效果
+- [ ] 投送速度 `ROBOT_PELLET_SPEED_MPS` 实测标定
+- [ ] 实板联调：收发、延迟、降级行为、自动跟随跟随效果
 
 ### 9.5 诊断接口
 
@@ -747,24 +747,24 @@ SUBSYSTEM=="tty", ATTRS{idVendor}=="1a86", ATTRS{serial}=="XXXX", SYMLINK+="rm_v
 | `crc_errors` | CRC 失败次数 |
 | `format_errors` | 帧头对但长度不符的次数 |
 | `resync_bytes` | 重同步丢弃的字节数 |
-| `rejected_not_armed` | 自瞄未开启时丢弃的目标帧数 |
+| `rejected_not_armed` | 自动跟随未开启时丢弃的目标帧数 |
 | `rejected_nonfinite` | 含 NaN/Inf 被丢弃的目标帧数 |
 | `tx_frames` / `tx_dropped` | 遥测发出 / 串口忙或姿态非有限而丢弃帧数 |
 | `target_frames` | 判定为可用的目标帧数 |
-| `last_target_id` / `last_armors_num` | 最近目标编号与装甲板数量 |
+| `last_target_id` / `last_panels_num` | 最近目标编号与目标板数量 |
 
-### 9.5.1 目前的接法：自瞄状态文本日志（2026-09-11）
+### 9.5.1 目前的接法：自动跟随状态文本日志（2026-09-11）
 
 `RmVisionLink_GetStats()` 的唯一调用者是 `gimbal.c` 里的 `LogVisionStatus()`，
-在自瞄模式下按 `VISION_STATUS_LOG_PERIOD_MS`（默认 1 s）打印一行：
+在自动跟随模式下按 `VISION_STATUS_LOG_PERIOD_MS`（默认 1 s）打印一行：
 
 ```
-aim ACTIVE online=1 rx=62 crc=0 fmt=0 tgt=60 rej=0 id=6 n=4
+align ACTIVE online=1 rx=62 crc=0 fmt=0 tgt=60 rej=0 id=6 n=4
 ```
 
 **各计数打印的是最近一个统计周期内的增量，不是累计值**——累计值要靠人工做差
-才知道当前还在不在收帧，而这恰恰是实板联调时最常看的一条。非自瞄模式下不打印，
-但基线仍跟随更新，避免刚切进自瞄时把历史计数当成"这一秒收到的帧"打出来。
+才知道当前还在不在收帧，而这恰恰是实板联调时最常看的一条。非自动跟随模式下不打印，
+但基线仍跟随更新，避免刚切进自动跟随时把历史计数当成"这一秒收到的帧"打出来。
 
 排查表：
 
@@ -785,7 +785,7 @@ aim ACTIVE online=1 rx=62 crc=0 fmt=0 tgt=60 rej=0 id=6 n=4
 
 ### 9.6 桌面闭环验证桩（2026-09-11）
 
-`tools/vision_serial_stub/vision_stub.py` 在没有相机、没有装甲板识别的前提下
+`tools/vision_serial_stub/vision_stub.py` 在没有相机、没有目标板识别的前提下
 闭环验证**基本跟随**。它替代上位机视觉栈：收下位机遥测（姿态），在虚拟世界系里
 放一个目标，把目标相对云台当前指向的方位按协议发回去。下位机无法区分它与真实视觉。
 
@@ -808,7 +808,7 @@ aim ACTIVE online=1 rx=62 crc=0 fmt=0 tgt=60 rej=0 id=6 n=4
 
 - `docs/remote_control/*.md` 里"Yaw 摇杆方向正确"至今是未勾选的验收项；
 - 本车 IMU yaw 的正方向（俯视逆/顺时针）在仓库里没有明确记录；
-- `vision_aim_test.c` 的收敛测试是**符号无关**的——它把
+- `vision_align_test.c` 的收敛测试是**符号无关**的——它把
   `Gimbal_TargetYawReferenceDeg(yaw_ref, x, y)` 当作"给定世界系方位差 → 新方位参考"
   的映射，无论这个映射是 `ref+θ` 还是 `ref-θ` 都会收敛。它能抓住正反馈，
   但抓不住整体取反。
@@ -839,14 +839,14 @@ aim ACTIVE online=1 rx=62 crc=0 fmt=0 tgt=60 rej=0 id=6 n=4
 - [x] **实板确认 IMU Pitch 抬头符号**（§5.2，2026-09-11 已确认抬头为负）；
 - [x] 上位机 `target_frame` 已改为 `gimbal_link`，URDF 已删除 `odom`；
 - [ ] `camera_joint` 安装外参实测标定（**上机前必须完成**）；
-- [ ] 自瞄未开启（SB 非中位）时，上位机异常下发目标不影响云台手动控制；
-- [ ] 自瞄开启、`TRACKING = 1` 时云台跟随视觉目标，底盘与发射不受影响；
+- [ ] 自动跟随未开启（SB 非中位）时，上位机异常下发目标不影响云台手动控制；
+- [ ] 自动跟随开启、`TRACKING = 1` 时云台跟随视觉目标，底盘与投送不受影响；
 - [ ] **云台转动后目标不跑偏**（验证 §1.3.1 的相对增量用法，正反馈问题最易在此暴露）；
-- [ ] 拔掉视觉串口后 250 ms 内云台退回手动控制，底盘与发射不中断；
+- [ ] 拔掉视觉串口后 250 ms 内云台退回手动控制，底盘与投送不中断；
 - [ ] 视觉角度目标超出 `[-30, +20] deg` 时被正确夹限，云台不越界；
 - [ ] 视觉下发 NaN / Inf 时云台不产生非法输出（Release 构建下同样验证）；
 - [ ] 视觉目标单帧跳变时云台不出现猛打；
-- [ ] 自瞄开启期间 SA 下位仍能立即停机；
+- [ ] 自动跟随开启期间 SA 下位仍能立即停机；
 - [ ] 链路延迟（相机曝光 → 云台响应）实测并记录。
 - [ ] NAV：SB 中位 + SA 使能 + 0xA6 `ENABLE=1` 时底盘按上位机速度运动；
 - [ ] NAV：左摇杆任一方向、SA 下位、急停、拔串口 100 ms 内退出并停车；
@@ -862,8 +862,8 @@ aim ACTIVE online=1 rx=62 crc=0 fmt=0 tgt=60 rej=0 id=6 n=4
 | 项 | 预留位置 | 说明 |
 | --- | --- | --- |
 | 操作手云台微调 | 遥测 `flags` bit3 | 摇杆偏置叠加到视觉角度目标 |
-| 上位机自动开火判定 | 目标 `flags` bit7 / 遥测 bit4 | 下位机保留最终开火决定权 |
-| 弹速切换确认 | 遥测 `bullet_speed` | 上位机可据此调整可视化弹道 |
+| 上位机自动投送判定 | 目标 `flags` bit7 / 遥测 bit4 | 下位机保留最终投送决定权 |
+| 投送速度切换确认 | 遥测 `pellet_speed` | 上位机可据此调整可视化弹道 |
 | 能量机关模式 | 遥测 `flags` 保留位 | 需扩展 payload，届时升版本 |
 | 链路延迟补偿 | 两侧 `seq` 字段 | 下位机可估计并补偿固定延迟 |
 | 弹道解算位置 | `(x,y,z,vx,vy,vz)` | 当前下位机未做提前量，目标帧已携带全部所需状态 |

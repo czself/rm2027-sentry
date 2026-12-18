@@ -97,7 +97,7 @@ typedef struct
  // 为UI绘制以及交互数据所用
  chassis_mode_e chassis_mode;    // 底盘模式
  gimbal_mode_e gimbal_mode;     // 云台模式
- shoot_mode_e shoot_mode;     // 发射模式设置
+ deliver_mode_e deliver_mode;     // 投送模式设置
  friction_mode_e friction_mode;    // 摩擦轮关闭
  lid_mode_e lid_mode;      // 弹舱盖打开
  Chassis_Power_Data_s Chassis_Power_Data; // 功率控制
@@ -105,7 +105,7 @@ typedef struct
  // 上一次的模式，用于flag判断
  chassis_mode_e chassis_last_mode; 
  gimbal_mode_e gimbal_last_mode;  
- shoot_mode_e shoot_last_mode;  
+ deliver_mode_e deliver_last_mode;  
  friction_mode_e friction_last_mode; 
  lid_mode_e lid_last_mode;   
  Chassis_Power_Data_s Chassis_last_Power_Data;
@@ -120,7 +120,7 @@ typedef struct
 {
  uint32_t chassis_flag : 1;
  uint32_t gimbal_flag : 1;
- uint32_t shoot_flag : 1;
+ uint32_t deliver_flag : 1;
  uint32_t lid_flag : 1;
  uint32_t friction_flag : 1;
  uint32_t Power_flag : 1;

@@ -24,21 +24,21 @@
 
 ## 类型定义
 
-和视觉通信所必须的标志位和数据。包括开火模式，目标状态，目标类型，接收/发送数据结构体。
+和视觉通信所必须的标志位和数据。包括投送模式，目标状态，目标类型，接收/发送数据结构体。
 
 ```c
 typedef enum
 {
-	NO_FIRE = 0,
-	AUTO_FIRE = 1,
-	AUTO_AIM = 2
-} Fire_Mode_e;
+	NO_DELIVER = 0,
+	AUTO_DELIVER = 1,
+	AUTO_ALIGN = 2
+} Deliver_Mode_e;
 
 typedef enum
 {
 	NO_TARGET = 0,
 	TARGET_CONVERGING = 1,
-	READY_TO_FIRE = 2
+	READY_TO_DELIVER = 2
 } Target_State_e;
 
 typedef enum
@@ -56,7 +56,7 @@ typedef enum
 
 typedef struct
 {
-	Fire_Mode_e fire_mode;
+	Deliver_Mode_e deliver_mode;
 	Target_State_e target_state;
 	Target_Type_e target_type;
 
@@ -68,11 +68,11 @@ typedef enum
 {
 	BLUE = 0,
 	RED = 1
-} Enemy_Color_e;
+} Rival_Color_e;
 
 typedef enum
 {
-	MODE_AIM = 0,
+	MODE_ALIGN = 0,
 	MODE_SMALL_BUFF = 1,
 	MODE_BIG_BUFF = 2
 } Work_Mode_e;
@@ -84,13 +84,13 @@ typedef enum
 	BIG_AMU_16 = 16,
 	SMALL_AMU_18 = 18,
 	SMALL_AMU_30 = 30,
-} Bullet_Speed_e;
+} Pellet_Speed_e;
 
 typedef struct
 {
-	Enemy_Color_e enemy_color;
+	Rival_Color_e rival_color;
 	Work_Mode_e work_mode;
-	Bullet_Speed_e bullet_speed;
+	Pellet_Speed_e pellet_speed;
 
 	float yaw;
 	float pitch;

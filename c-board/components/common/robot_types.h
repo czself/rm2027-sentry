@@ -52,12 +52,12 @@ typedef enum
     GIMBAL_GYRO_MODE,      // 云台陀螺仪反馈模式,反馈值为陀螺仪pitch,total_yaw_angle,底盘可以为小陀螺和跟随模式
 } gimbal_mode_e;
 
-// 发射模式设置
+// 投送模式设置
 typedef enum
 {
-    SHOOT_OFF = 0,
-    SHOOT_ON,
-} shoot_mode_e;
+    DELIVER_OFF = 0,
+    DELIVER_ON,
+} deliver_mode_e;
 typedef enum
 {
     FRICTION_OFF = 0, // 摩擦轮关闭
@@ -72,10 +72,10 @@ typedef enum
 
 typedef enum
 {
-    LOAD_STOP = 0,  // 停止发射
+    LOAD_STOP = 0,  // 停止投送
     LOAD_REVERSE,   // 反转
-    LOAD_1_BULLET,  // 单发
-    LOAD_3_BULLET,  // 三发
+    LOAD_1_PELLET,  // 单发
+    LOAD_3_PELLET,  // 三发
     LOAD_BURSTFIRE, // 连发
 } loader_mode_e;
 

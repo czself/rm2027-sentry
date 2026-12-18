@@ -24,12 +24,12 @@ void MinimalReferee_Init(void)
     g_ref_data.online = 0U;
     g_ref_data.robot_id = 0U;
     g_ref_data.chassis_power_limit = 0U;
-    g_ref_data.shooter_heat_limit = 0U;
-    g_ref_data.shooter_heat = 0U;
+    g_ref_data.delivery_heat_limit = 0U;
+    g_ref_data.delivery_heat = 0U;
     g_ref_data.allowance_17mm = 0U;
-    g_ref_data.shoot_initial_speed = 0.0f;
+    g_ref_data.deliver_initial_speed = 0.0f;
     g_ref_data.power_management_chassis_output = 1U;
-    g_ref_data.power_management_shooter_output = 1U;
+    g_ref_data.power_management_delivery_output = 1U;
 
 #if REFEREE_ENABLE
     g_referee = RefereeInit(&REFEREE_UART);
@@ -47,12 +47,12 @@ void MinimalReferee_Update(void)
     g_ref_data.robot_id = g_referee->GameRobotState.robot_id;
     g_ref_data.robot_color = (g_ref_data.robot_id > 10U) ? 1U : 0U;
     g_ref_data.chassis_power_limit = g_referee->GameRobotState.chassis_power_limit;
-    g_ref_data.shooter_heat_limit = g_referee->GameRobotState.shooter_barrel_heat_limit;
-    g_ref_data.shooter_heat = g_referee->PowerHeatData.shooter_17mm_barrel_heat;
-    g_ref_data.allowance_17mm = g_referee->ProjectileAllowance.projectile_allowance_17mm;
-    g_ref_data.shoot_initial_speed = g_referee->ShootData.initial_speed;
+    g_ref_data.delivery_heat_limit = g_referee->GameRobotState.delivery_tube_heat_limit;
+    g_ref_data.delivery_heat = g_referee->PowerHeatData.delivery_17mm_tube_heat;
+    g_ref_data.allowance_17mm = g_referee->PelletAllowance.pellet_allowance_17mm;
+    g_ref_data.deliver_initial_speed = g_referee->ShootData.initial_speed;
     g_ref_data.power_management_chassis_output = g_referee->GameRobotState.power_management_chassis_output;
-    g_ref_data.power_management_shooter_output = g_referee->GameRobotState.power_management_shooter_output;
+    g_ref_data.power_management_delivery_output = g_referee->GameRobotState.power_management_delivery_output;
     g_ref_data.online = (g_ref_data.robot_id != 0U) ? 1U : 0U;
 #else
     g_ref_data.online = 0U;
@@ -77,7 +77,7 @@ uint8_t MinimalReferee_AllowShoot(void)
     if (!g_ref_data.online) {
         return 1U;
     }
-    return g_ref_data.power_management_shooter_output ? 1U : 0U;
+    return g_ref_data.power_management_delivery_output ? 1U : 0U;
 }
 
 uint8_t MinimalReferee_AllowLoader(void)
@@ -93,11 +93,11 @@ uint8_t MinimalReferee_AllowLoader(void)
     if (g_ref_data.allowance_17mm == 0U) {
         return 0U;
     }
-    if (g_ref_data.shooter_heat_limit == 0U) {
+    if (g_ref_data.delivery_heat_limit == 0U) {
         return 1U;
     }
 
-    heat_ratio = (float)g_ref_data.shooter_heat / (float)g_ref_data.shooter_heat_limit;
+    heat_ratio = (float)g_ref_data.delivery_heat / (float)g_ref_data.delivery_heat_limit;
     return (heat_ratio >= REFEREE_HEAT_STOP_RATIO) ? 0U : 1U;
 }
 
@@ -125,6 +125,6 @@ float MinimalReferee_FrictionSpeedScale(void)
         return 0.0f;
     }
 
-    /* 热量限制发射频率，不改变已经按弹速标定的摩擦轮目标。 */
+    /* 热量限制投送频率，不改变已经按投送速度标定的摩擦轮目标。 */
     return 1.0f;
 }

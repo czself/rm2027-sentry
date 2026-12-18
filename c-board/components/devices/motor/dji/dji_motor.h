@@ -43,7 +43,7 @@ typedef struct
     int32_t total_round; // 总圈数,注意方向
 } DJI_Motor_Measure_s;
 
-/** One-shot PID runtime reset requests consumed by the motor task. */
+/** One-delivery PID runtime reset requests consumed by the motor task. */
 typedef enum
 {
     DJI_MOTOR_PID_RESET_NONE = 0U,
@@ -179,7 +179,7 @@ DJIMotorInstance *DJIMotorInit(Motor_Init_Config_s *config);
 bool DJIMotorGetMeasure(const DJIMotorInstance *motor,
                         DJI_Motor_Measure_s *measure);
 
-/** Copy the latest persistent command (one-shot reset bits are returned clear). */
+/** Copy the latest persistent command (one-delivery reset bits are returned clear). */
 bool DJIMotorGetCommand(const DJIMotorInstance *motor,
                         DJIMotorCommand *command);
 
@@ -194,6 +194,11 @@ bool DJIMotorGetTuningSnapshot(const DJIMotorInstance *motor,
 /** Atomically publish one complete command for the motor task. */
 bool DJIMotorPublishCommand(DJIMotorInstance *motor,
                             const DJIMotorCommand *command);
+
+/** Refine a fresh, enabled ANGLE command without renewing its application lease.
+ *  Only the finite angle reference is changed; publication time/generation,
+ *  working state and pending PID-reset requests remain unchanged. */
+bool DJIMotorRefineAngleReference(DJIMotorInstance *motor, float reference);
 
 /**
  * Configure the maximum age of a command before motor output is forced to

@@ -10,12 +10,12 @@ dispatch；每轮在 `RobotApp_MotorStep()` 前调用 `CANDispatchPending(0)` �
 ## 1. 输入选择与映射
 
 - ET08、DT7/DR16、VT 由 `ROBOT_REMOTE_BACKEND` 编译期三选一，不做运行时仲裁、接管或回退。
-- 当前默认 ET08：SA 为全局安全门，SB 为跟随/自瞄预留/小陀螺，SC 为禁射/单发/连发，SD 为扳机。
+- 当前默认 ET08：SA 为全局安全门，SB 为跟随/自动跟随预留/小陀螺，SC 为禁射/单发/连发，SD 为扳机。
 - 设备层统一发布摇杆、开关、旋钮、键盘、鼠标和按钮状态，步兵应用层才赋予机器人语义。
 - 任一输入离线、failsafe 或数据无效都进入统一安全停止路径。
 
 ## 2. 安全与失效处理
-- 统一安全停止函数 `RobotApp_ForceSafeStop()` 负责停止底盘、云台、发射。
+- 统一安全停止函数 `RobotApp_ForceSafeStop()` 负责停止底盘、云台、投送。
 - 输入离线、急停触发、关键联锁拒绝时，都进入统一安全停止路径。
 - 主循环保持 `DaemonTask()` 与 `RobotApp_MotorStep()` 常驻调用；后者统一封装
   `DJIMotorControl()`，避免对照外壳绕过应用层所有权。
@@ -27,18 +27,18 @@ dispatch；每轮在 `RobotApp_MotorStep()` 前调用 `CANDispatchPending(0)` �
 - 云台：
   - Yaw 将速度意图积分为 IMU 总角目标；
   - Pitch 采用“手动速度 → 制动 → 松杆角度保持”，速度与角度目标都经过 IMU 机械限位。
-- 发射：
+- 投送：
   - 摩擦轮速度环；
   - 拨盘单发采用角度环目标；
   - 拨盘连发采用速度环。
 - 所有执行器在 `applications/robot/config/robot_config.h` 用统一宏指定 init/run loop，避免硬编码分散。
 
 ## 4. 裁判系统只读联锁
-- 仅接入关键字段：`robot_id`、`chassis_power_limit`、`shooter_heat_limit`、`shooter_heat`、`allowance_17mm`、功率输出使能位。
+- 仅接入关键字段：`robot_id`、`chassis_power_limit`、`delivery_heat_limit`、`delivery_heat`、`allowance_17mm`、功率输出使能位。
 - 不引入 UI 绘制和 referee_task 任务流。
 - 联锁策略：
   - 底盘按功率限制缩放输出；
-  - 发射按热量和发弹量限制抑制拨盘与摩擦轮。
+  - 投送按热量和发弹量限制抑制拨盘与摩擦轮。
 
 ## 5. 验收场景（比赛前）
 

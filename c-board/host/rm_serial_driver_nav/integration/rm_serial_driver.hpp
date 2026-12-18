@@ -24,7 +24,7 @@
 #include <thread>
 #include <vector>
 
-#include "auto_aim_interfaces/msg/target.hpp"
+#include "auto_align_interfaces/msg/target.hpp"
 
 namespace rm_serial_driver
 {
@@ -40,7 +40,7 @@ private:
 
   void receiveData();
 
-  void sendData(auto_aim_interfaces::msg::Target::SharedPtr msg);
+  void sendData(auto_align_interfaces::msg::Target::SharedPtr msg);
 
   // 0xA6 NAV 帧：/cmd_vel -> 下位机，固定频率发送。
   void navTimerCallback();
@@ -74,20 +74,20 @@ private:
   uint64_t crc_errors_ = 0;
   uint64_t dropped_packets_ = 0;
 
-  // 自瞄使能沿检测，仅用于日志
-  bool auto_aim_was_enabled_ = false;
+  // 自动跟随使能沿检测，仅用于日志
+  bool auto_align_was_enabled_ = false;
 
   // Service client to reset tracker
   rclcpp::Client<std_srvs::srv::Trigger>::SharedPtr reset_tracker_client_;
 
   // Aimimg point receiving from serial port for visualization
-  visualization_msgs::msg::Marker aiming_point_;
+  visualization_msgs::msg::Marker aligning_point_;
 
   // Broadcast tf from odom to gimbal_link
   double timestamp_offset_ = 0;
   std::unique_ptr<tf2_ros::TransformBroadcaster> tf_broadcaster_;
 
-  rclcpp::Subscription<auto_aim_interfaces::msg::Target>::SharedPtr target_sub_;
+  rclcpp::Subscription<auto_align_interfaces::msg::Target>::SharedPtr target_sub_;
 
   // NAV: /cmd_vel -> 0xA6，与目标帧共用同一串口。
   std::string nav_cmd_topic_;

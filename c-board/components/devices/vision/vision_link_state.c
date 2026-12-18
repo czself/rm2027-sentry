@@ -16,7 +16,7 @@ void RmVisionLinkState_Reset(RmVisionLinkState *state)
     state->peer_online = false;
     state->target_valid = false;
     state->target_usable = false;
-    state->auto_aim_enabled = false;
+    state->auto_align_enabled = false;
 }
 
 void RmVisionLinkState_SetAutoAim(RmVisionLinkState *state, bool enabled)
@@ -25,11 +25,11 @@ void RmVisionLinkState_SetAutoAim(RmVisionLinkState *state, bool enabled)
         return;
     }
 
-    if (state->auto_aim_enabled == enabled) {
+    if (state->auto_align_enabled == enabled) {
         return;
     }
 
-    state->auto_aim_enabled = enabled;
+    state->auto_align_enabled = enabled;
     /* 关闭和重新开启都必须等到新帧，禁止复用旧目标。 */
     state->target_valid = false;
     state->target_usable = false;
@@ -43,12 +43,12 @@ void RmVisionLinkState_ConsumeFrame(RmVisionLinkState *state,
         return;
     }
 
-    /* 合法帧证明对端在线，自瞄是否开启只影响目标接管。 */
+    /* 合法帧证明对端在线，自动跟随是否开启只影响目标接管。 */
     state->peer_online = true;
     state->target_valid = false;
     state->target_usable = false;
 
-    if (!state->auto_aim_enabled || !finite) {
+    if (!state->auto_align_enabled || !finite) {
         return;
     }
 
@@ -75,7 +75,7 @@ bool RmVisionLinkState_IsOnline(const RmVisionLinkState *state)
 bool RmVisionLinkState_HasTarget(const RmVisionLinkState *state)
 {
     return (state != NULL) && state->peer_online &&
-           state->auto_aim_enabled && state->target_valid &&
+           state->auto_align_enabled && state->target_valid &&
            state->target_usable;
 }
 

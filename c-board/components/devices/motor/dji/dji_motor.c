@@ -352,6 +352,40 @@ bool DJIMotorPublishCommand(DJIMotorInstance *motor,
     return true;
 }
 
+bool DJIMotorRefineAngleReference(DJIMotorInstance *motor, float reference)
+{
+    uint32_t reference_bits;
+    uint32_t timeout_ms;
+    uint32_t now_ms;
+    RmCriticalState state;
+
+    if (motor == NULL) {
+        return false;
+    }
+    /* Keep external reference validation independent of floating-point
+     * optimization assumptions, including non-finite values in fast paths. */
+    memcpy(&reference_bits, &reference, sizeof(reference_bits));
+    if ((reference_bits & 0x7F800000U) == 0x7F800000U) {
+        return false;
+    }
+
+    state = RmCritical_Enter();
+    timeout_ms = atomic_load_explicit(&command_timeout_ms, memory_order_acquire);
+    now_ms = RmTime_NowMs();
+    if (motor->command_published == 0U ||
+        motor->command_mailbox.working_state != MOTOR_ENALBED ||
+        motor->command_mailbox.settings.outer_loop_type != ANGLE_LOOP ||
+        (timeout_ms != 0U &&
+         RmTime_ElapsedMs(now_ms, motor->command_last_publish_ms) >= timeout_ms)) {
+        RmCritical_Exit(state);
+        return false;
+    }
+
+    motor->command_mailbox.reference = reference;
+    RmCritical_Exit(state);
+    return true;
+}
+
 bool DJIMotorSetCommandTimeout(uint32_t timeout_ms)
 {
     if (timeout_ms >= UINT32_C(0x80000000)) {

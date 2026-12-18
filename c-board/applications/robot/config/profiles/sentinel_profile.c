@@ -4,7 +4,7 @@
  *
  * M1-M2：编译期常量校验。
  * M3：接入裁判战斗快照。
- * M4：接入火控许可。
+ * M4：接入投送控制许可。
  */
 
 #include "sentinel_profile.h"
@@ -17,12 +17,12 @@
 /*============================================================================
  * 编译期校验
  *============================================================================*/
-#if SENTINEL_AUTO_FIRE_ENABLED != 0U
-#error "SENTINEL_AUTO_FIRE_ENABLED must be 0 before M4 real-board validation"
+#if SENTINEL_AUTO_DELIVER_ENABLED != 0U
+#error "SENTINEL_AUTO_DELIVER_ENABLED must be 0 before M4 real-board validation"
 #endif
 
-#if SENTINEL_AUTO_AIM_ENABLED != 1U
-#error "SENTINEL_AUTO_AIM_ENABLED must be 1 for sentinel profile"
+#if SENTINEL_AUTO_ALIGN_ENABLED != 1U
+#error "SENTINEL_AUTO_ALIGN_ENABLED must be 1 for sentinel profile"
 #endif
 
 #if SENTINEL_REQUIRE_REFEREE
@@ -49,8 +49,8 @@ void SentinelProfile_Update(const SentinelRuntimeInput *input,
 
     (void)input;
 
-    output->auto_aim_enabled  = (SENTINEL_AUTO_AIM_ENABLED != 0U);
-    output->auto_fire_allowed = (SENTINEL_AUTO_FIRE_ENABLED != 0U);
+    output->auto_align_enabled  = (SENTINEL_AUTO_ALIGN_ENABLED != 0U);
+    output->auto_deliver_allowed = (SENTINEL_AUTO_DELIVER_ENABLED != 0U);
     output->spin_enabled      = true;
     output->target_policy     = SENTINEL_TARGET_POLICY;
 }

@@ -17,8 +17,10 @@
 
 #include <stdbool.h>
 #include "stdint.h"
+#ifndef INS_MOUNT_ONLY
 #include "BMI088driver.h"
 #include "QuaternionEKF.h"
+#endif
 
 #define X 0
 #define Y 1
@@ -87,6 +89,13 @@ typedef enum
     INS_INIT_PWM_ERROR,
     INS_INIT_SENSOR_ERROR,
 } INS_InitStatus;
+
+/** Configure board-to-body mounting Euler angles (deg) before INS_Init*(). */
+void INS_SetMountAnglesDeg(float yaw_deg, float pitch_deg, float roll_deg);
+
+/** Initialize scales and invalidate the cached board-to-body rotation. */
+void INS_InitMountParams(IMU_Param_t *param);
+void INS_ApplyMountCorrection(IMU_Param_t *param, float gyro[3], float accel[3]);
 
 /**
  * @brief 初始化惯导解算系统

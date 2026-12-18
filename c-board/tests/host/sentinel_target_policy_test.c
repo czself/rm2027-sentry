@@ -27,9 +27,9 @@ static int g_checks = 0;
     } while (0)
 
 static const SentinelTargetPolicyConfig k_config = {
-    .enemy_only = true,
-    .min_armors_num = 2,
-    .max_armors_num = 4,
+    .rival_only = true,
+    .min_panels_num = 2,
+    .max_panels_num = 4,
     .min_distance_m = 0.5f,
     .max_distance_m = 10.0f,
     .switch_lock_frames = 3,
@@ -37,7 +37,7 @@ static const SentinelTargetPolicyConfig k_config = {
 };
 
 static RmVisionTarget make_target(uint16_t seq, RmVisionTargetId id,
-                                  uint8_t armors, float dist, bool tracking)
+                                  uint8_t panels, float dist, bool tracking)
 {
     RmVisionTarget t;
 
@@ -49,7 +49,7 @@ static RmVisionTarget make_target(uint16_t seq, RmVisionTargetId id,
     if (tracking) {
         t.flags |= RM_VISION_TARGET_FLAG_TRACKING;
     }
-    RmVisionTarget_SetTarget(&t.flags, (uint8_t)id, armors);
+    RmVisionTarget_SetTarget(&t.flags, (uint8_t)id, panels);
     return t;
 }
 
@@ -129,7 +129,7 @@ static void test_friendly_rejected(void)
           (unsigned)state.last_reject_reason);
 }
 
-/* 切换到另一个敌方 ID 后必须重新凑满 N 个新帧。 */
+/* 切换到另一个目标 ID 后必须重新凑满 N 个新帧。 */
 static void test_id_change_resets_count(void)
 {
     SentinelTargetPolicyState state;

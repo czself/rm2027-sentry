@@ -12,7 +12,7 @@
 
 - 上位机 → C 板：`0xA6` 导航帧（vx/vy/wz）；
 - C 板 → 上位机：遥测 flags bit5 `NAV_ACTIVE`，表示 C 板已接受接管；
-- C 板仲裁：只有 SB 中位（AUTO_AIM）+ SA 使能 + 新鲜 `ENABLE=1` +
+- C 板仲裁：只有 SB 中位（AUTO_ALIGN）+ SA 使能 + 新鲜 `ENABLE=1` +
   摇杆未接管时才真正输出；退出后锁存，需把 SB 拨离中位再回中位。
 
 ## 2. 帧格式
@@ -49,14 +49,14 @@ A6 10 01 00 34 12 00 00 00 3F 00 00 80 BE CD CC CC 3D 60 DB
 
 仲裁入口条件：
 
-1. `input.control_mode == ROBOT_CONTROL_AUTO_AIM`（ET08 SB 中位）；
+1. `input.control_mode == ROBOT_CONTROL_AUTO_ALIGN`（ET08 SB 中位）；
 2. `operator_enable_request`（SA 上位）；
 3. 遥控在线、数据有效、无急停；
 4. 左摇杆 X/Y 与旋转意图都在 `ROBOT_NAV_STICK_OVERRIDE` 以内；
 5. `RmVisionLink_GetNav()` 返回新鲜帧，且 `flags & ENABLE`；
 6. 条件连续保持 `ROBOT_NAV_ENGAGE_STABLE_MS`（80 ms）后接管。
 
-退出：任一条件失效立即退出并锁存；只有 `control_mode != AUTO_AIM`（操作者
+退出：任一条件失效立即退出并锁存；只有 `control_mode != AUTO_ALIGN`（操作者
 把 SB 拨离中位）才清除锁存。这样链路恢复或操作者松手都不会让自主运动
 突然恢复。
 
@@ -106,8 +106,8 @@ colcon build --packages-select rm_serial_driver
 source install/setup.bash
 ```
 
-> 注意：`auto_aim.service` 正在占用串口。构建不需要停止服务；运行新驱动前
-> 必须先停止视觉服务（`sudo systemctl stop auto_aim.service`），否则两个进程
+> 注意：`auto_align.service` 正在占用串口。构建不需要停止服务；运行新驱动前
+> 必须先停止视觉服务（`sudo systemctl stop auto_align.service`），否则两个进程
 > 会争用 `/dev/ttyUSB0`。
 
 ## 5. 验证顺序

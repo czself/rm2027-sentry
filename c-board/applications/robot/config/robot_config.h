@@ -63,7 +63,7 @@
 #define MINIMAL_DEBUG_MOD_INPUT                     1U
 #define MINIMAL_DEBUG_MOD_CHASSIS                   1U
 #define MINIMAL_DEBUG_MOD_GIMBAL                    1U
-#define MINIMAL_DEBUG_MOD_SHOOT                     0U
+#define MINIMAL_DEBUG_MOD_DELIVER                     0U
 
 #define MINIMAL_DEBUG_TEXT_PERIOD_MS                200U /* 文本周期 5 Hz */
 #define MINIMAL_DEBUG_VOFA_PERIOD_MS                20U  /* 旧 VOFA 周期 50 Hz */
@@ -75,14 +75,16 @@
  */
 #ifndef ROBOT_TUNING_TELEMETRY_ENABLE
 /*
- * 当前用于自瞄 Pitch 在线调参：USART6 只输出 VOFA JustFloat，
+ * 当前用于自动跟随 Pitch 在线调参：USART6 只输出 VOFA JustFloat，
  * 并从同一 UART 的 RX DMA 接收 ASCII 参数命令。
  */
-#define ROBOT_TUNING_TELEMETRY_ENABLE            1U /* [核心-调试] Pitch 在线调参遥测 */
+#define ROBOT_TUNING_TELEMETRY_ENABLE            1U /* [核心-调试] 云台在线调参遥测 */
 #endif
 #define ROBOT_TUNING_UART_PORT                    6U      /* [固定] 当前使用 USART6 */
 #define ROBOT_TUNING_UART_BAUDRATE                115200U /* [固定] VOFA+ 波特率 */
+#ifndef ROBOT_TUNING_TASK_PERIOD_MS
 #define ROBOT_TUNING_TASK_PERIOD_MS               20U     /* [核心-调试] 50 Hz 采样周期 */
+#endif
 
 #if ROBOT_TUNING_UART_PORT == 1U
 #define ROBOT_TUNING_UART_HANDLE huart1
@@ -166,6 +168,17 @@
 #define ROBOT_CPU_FREQUENCY_MHZ      168U   /* [固定] STM32F407 主频 */
 #define ROBOT_IMU_INIT_TIMEOUT_MS    15000U /* [保护] INS 初始化最长等待时间 */
 
+/* [标定] C 板 IMU 相对云台正方向的安装欧拉角偏置 (deg)，默认 0。 */
+#ifndef INS_MOUNT_YAW_DEG
+#define INS_MOUNT_YAW_DEG            0.0f
+#endif
+#ifndef INS_MOUNT_PITCH_DEG
+#define INS_MOUNT_PITCH_DEG          0.0f
+#endif
+#ifndef INS_MOUNT_ROLL_DEG
+#define INS_MOUNT_ROLL_DEG           0.0f
+#endif
+
 /* FreeRTOS迁移阶段任务周期：控制环保持minimal基线，快环独立调度。 */
 #define ROBOT_INS_TASK_PERIOD_MS         1U  /* [核心-时序] IMU 更新周期，1 kHz */
 #define ROBOT_MOTOR_TASK_PERIOD_MS       5U  /* [核心-时序] DJI 电机闭环周期，200 Hz */
@@ -225,7 +238,7 @@
 #define PITCH_CAN               hcan2
 #define PITCH_MOTOR_ID          1U
 
-/* 发射电机 - CAN2 */
+/* 投送电机 - CAN2 */
 #define FRICTION_CAN            hcan2
 #define FRICTION_LEFT_ID        1U
 #define FRICTION_RIGHT_ID       2U
@@ -293,7 +306,7 @@
 #endif
 #define REFEREE_CHASSIS_POWER_NOMINAL    80.0f /* [核心] 底盘功率缩放基准，W */
 #define REFEREE_CHASSIS_SCALE_MIN        0.30f /* [保护] 功率限制时最小速度比例 */
-#define REFEREE_HEAT_STOP_RATIO          0.95f /* [保护] 达到热量上限 95% 后禁止拨弹 */
+#define REFEREE_HEAT_STOP_RATIO          0.95f /* [保护] 达到热量上限 95% 后禁止供料 */
 
 #if REFEREE_ENABLE && MINIMAL_DEBUG_ENABLE && (MINIMAL_DEBUG_UART_PORT == 1U)
 #error "Debug UART conflicts with the enabled referee link"
@@ -321,8 +334,8 @@
 #define VISION_ONLINE_TIMEOUT_MS        250U    /* [保护] 无有效目标帧则视觉离线 */
 /* 视觉栈与机器人分开上电，需给上位机启动与相机取流留出时间。 */
 #define VISION_STARTUP_GRACE_MS         3000U   /* [保护] 启动宽限，期间不判离线 */
-/* 自瞄模式下按此周期打印一次链路增量计数（rx/crc/tgt/rej）。 */
-#define VISION_STATUS_LOG_PERIOD_MS     1000U   /* [核心-调试] 自瞄状态打印周期 */
+/* 自动跟随模式下按此周期打印一次链路增量计数（rx/crc/tgt/rej）。 */
+#define VISION_STATUS_LOG_PERIOD_MS     1000U   /* [核心-调试] 自动跟随状态打印周期 */
 
 /* [核心-调试] Yaw 跟随方向。目标在云台系下偏左（y 为正）时云台应向左转。
  * 本车 IMU yaw 为多圈累计角、正方向待实板确认：若不接管时云台稳定向错误
@@ -405,7 +418,7 @@
 
 /*
  * [NAV] 上位机导航接管。
- * - 入口：遥控 SB 中位(AUTO_AIM) + SA 使能 + 上位机 0xA6 ENABLE；
+ * - 入口：遥控 SB 中位(AUTO_ALIGN) + SA 使能 + 上位机 0xA6 ENABLE；
  * - 摇杆 / 开关 / 链路超时任一退出后锁存，必须把 SB 拨离中位再回中位
  *   才能重新进入，防止自主运动意外恢复；
  * - NAV 使用独立的细小死区，不能沿用遥控手感死区，否则低速接近被清零。
@@ -484,12 +497,12 @@
 #define CHASSIS_FOLLOW_MOTOR_SPEED_DEADZONE_RAD_S 0.34906585f
 
 /*
- * [核心-调试] AUTO_AIM / SPIN_AIM 时底盘是否继续跟随云台。
- * 0 = 底盘分离（CHASSIS_NO_FOLLOW），架车调云台或纯自瞄测试时使用；
+ * [核心-调试] AUTO_ALIGN / SPIN_ALIGN 时底盘是否继续跟随云台。
+ * 0 = 底盘分离（CHASSIS_NO_FOLLOW），架车调云台或纯自动跟随测试时使用；
  * 1 = 保持原行为（非小陀螺模式都跟随）。
  */
-#ifndef ROBOT_CHASSIS_FOLLOW_IN_AUTO_AIM
-#define ROBOT_CHASSIS_FOLLOW_IN_AUTO_AIM 0U
+#ifndef ROBOT_CHASSIS_FOLLOW_IN_AUTO_ALIGN
+#define ROBOT_CHASSIS_FOLLOW_IN_AUTO_ALIGN 0U
 #endif
 
 /* [核心-小陀螺转速] 占理论纯旋转能力的比例；当前 0.60 -> 约 7.218 rad/s。 */
@@ -511,8 +524,12 @@
 /* [核心-机械安全] IMU Pitch 软限位：负角抬头、正角低头，对所有控制来源统一生效。 */
 /* 2026-11-16 实测真实抬头机械限位约 IMU -23.6°（编码器 99.9°）；
  * 软件留 0.6° 余量，避免一直顶机械限位。 */
+#ifndef GIMBAL_PITCH_MIN_DEG
 #define GIMBAL_PITCH_MIN_DEG             -23.0f /* 最大抬头约 23°（机械限位 -23.6°） */
+#endif
+#ifndef GIMBAL_PITCH_MAX_DEG
 #define GIMBAL_PITCH_MAX_DEG              20.0f /* 最大低头 20 deg */
+#endif
 /* [台架] PG 命令设定的绝对 Pitch 参考；摇杆归一化量超过该值即取消。
  * 台架自动调参使用 PG 直接给参考，操作手不碰摇杆。 */
 #define GIMBAL_BENCH_REF_STICK_CANCEL     0.05f
@@ -532,7 +549,7 @@
 #define PITCH_TARGET_INTEGRATION_MAX_DT_MS 40U
 
 /*============================================================================
- * 云台自瞄接管参数
+ * 云台自动跟随接管参数
  *
  * 视觉下线角度目标是"角速度命令"而非绝对角，因此这里只限制视觉角度参考
  * 相对当前姿态的单周期最大推进量。取值为手动满摇杆同量级再放宽约 3 倍：
@@ -542,8 +559,12 @@
  * 云台会追着噪声来回甩。这里取云台最大速度的一半左右：
  *   yaw 828°/s -> 400°/s；pitch 540°/s -> 300°/s。
  * 每 20 ms 周期分别推进 8°/6°，轴能跟上，不再过冲振荡。 */
+#ifndef VISION_MAX_RATE_DEG_S
 #define VISION_MAX_RATE_DEG_S          400.0f  /* [核心-调试] 角度参考最大推进速率 */
+#endif
+#ifndef VISION_MAX_RATE_PITCH_DEG_S
 #define VISION_MAX_RATE_PITCH_DEG_S    300.0f  /* [核心-调试] Pitch 推进速率上限 */
+#endif
 
 /* [保护] 目标水平距离下限：低于该值方位角与仰角无定义，放弃该帧。 */
 #define VISION_MIN_HORIZONTAL_DIST_M   0.10f
@@ -554,12 +575,38 @@
 #define VISION_LATENCY_COMP_MS         0U
 #endif
 
+/* World-angle velocity lead and inter-frame prediction; infantry defaults off.
+ * VL 0 disables both fixed/flight-time lead and inter-frame extrapolation. */
+#ifndef VISION_TARGET_LEAD_MS
+#define VISION_TARGET_LEAD_MS          0U
+#endif
+#ifndef VISION_LEAD_EXTRAP_ENABLE
+#define VISION_LEAD_EXTRAP_ENABLE      0U
+#endif
+
+/* [标定] 光轴台架对准保持 0U；实弹比赛设为 1U，或在线 BC 1 [speed [drag_k]]。
+ * speed_override=0 时使用裁判弹速/回退值；空气阻力系数单位为 1/m。 */
+#ifndef VISION_BALLISTIC_COMP_ENABLE
+#define VISION_BALLISTIC_COMP_ENABLE   0U
+#endif
+#ifndef VISION_BALLISTIC_DEFAULT_SPEED_MPS
+#define VISION_BALLISTIC_DEFAULT_SPEED_MPS 15.0f
+#endif
+#ifndef VISION_BALLISTIC_AIR_DRAG_K
+#define VISION_BALLISTIC_AIR_DRAG_K     0.025f
+#endif
+#ifndef VISION_BALLISTIC_MAX_COMP_DEG
+#define VISION_BALLISTIC_MAX_COMP_DEG   15.0f
+#endif
+
 /*
- * [核心-调试] 自瞄所需的上位机侧参数。裁判系统启用后应改为从比赛信息读取，
+ * [核心-调试] 自动跟随所需的上位机侧参数。裁判系统启用后应改为从比赛信息读取，
  * 当前调试阶段先用常量，保证视觉在无裁判链路时也能独立跑通。
  */
-#define ROBOT_ENEMY_COLOR               0U      /* 0=红方 1=蓝方 */
-#define ROBOT_BULLET_SPEED_MPS          15U     /* 弹速 m/s，需实测标定 */
+#ifndef ROBOT_RIVAL_COLOR
+#define ROBOT_RIVAL_COLOR               0U      /* 0=红方 1=蓝方 */
+#endif
+#define ROBOT_PELLET_SPEED_MPS          15U     /* 投送速度 m/s，需实测标定 */
 
 /*
  * [PID-Yaw 角度外环] IMU 角误差(deg) -> 速度参考(deg/s)。
@@ -586,7 +633,9 @@
 #ifndef YAW_SPEED_KD
 #define YAW_SPEED_KD            0.0f
 #endif
+#ifndef YAW_SPEED_MAX_OUT
 #define YAW_SPEED_MAX_OUT       15000.0f /* [保护] 速度 PID 总输出限幅 */
+#endif
 #define YAW_SPEED_I_MAX         4000.0f  /* [保护] 速度积分项限幅 */
 
 /* [核心-小陀螺 Yaw 前馈] 底盘基座角速度(rad/s) -> GM6020 电流补偿。 */
@@ -646,18 +695,18 @@
 #define GIMBAL_SEPARATE_YAW_MAX_ANGLE    1080.0f
 
 /*============================================================================
- * 发射参数
+ * 投送参数
  *============================================================================*/
 /*
  * [核心-摩擦轮转速] M3508 直驱轮目标，单位转子 rad/s。
- * 当前 -523.599 rad/s = -5000 rpm；绝对值决定弹速，负号只决定本车安装方向。
+ * 当前 -523.599 rad/s = -5000 rpm；绝对值决定投送速度，负号只决定本车安装方向。
  * 左右轮共用同一逻辑目标，右轮由电机反向配置得到相反物理转向。
  */
 #define FRICTION_TARGET_SPEED_RAD_S      (-523.5987756f)
 /* [核心-启动手感] 每 ms 最大目标变化量；当前约 698 ms 从 0 升到 5000 rpm。 */
 #define FRICTION_SPEED_SLEW_RAD_S_PER_MS 0.75f
 
-/* [保护-摩擦轮就绪] 命令达到 98%，且双轮速度误差不超过 8% 持续 150 ms 才允许拨弹。 */
+/* [保护-摩擦轮就绪] 命令达到 98%，且双轮速度误差不超过 8% 持续 150 ms 才允许供料。 */
 #define FRICTION_READY_COMMAND_RATIO     0.98f
 #define FRICTION_READY_ERROR_RATIO       0.08f
 #define FRICTION_READY_HOLD_MS           150U
@@ -668,16 +717,16 @@
 /* [标定] M2006 P36；编码器在电机侧，八槽拨盘每发输出轴转过 45 deg。 */
 #define LOADER_GEAR_RATIO                 36.0f /* 电机转子/拨盘输出轴减速比 */
 #define LOADER_OUTPUT_STEP_DEG            45.0f /* 八槽拨盘每发的输出轴角度 */
-#define LOADER_DIRECTION_SIGN             1.0f /* [标定] +1/-1 决定正向拨弹方向 */
+#define LOADER_DIRECTION_SIGN             1.0f /* [标定] +1/-1 决定正向供料方向 */
 /* [派生] 每发电机侧角度：1 * 45 * 36 = 1620 deg，禁止直接写魔数。 */
 #define LOADER_ANGLE_STEP                 \
     (LOADER_DIRECTION_SIGN * LOADER_OUTPUT_STEP_DEG * LOADER_GEAR_RATIO)
 
-/* [核心-连发射频] 当前 5 发/s；这是调整连发快慢的首选参数。 */
-#define LOADER_CONTINUOUS_SHOTS_PER_S      5.0f
+/* [核心-连投送频] 当前 5 发/s；这是调整连发快慢的首选参数。 */
+#define LOADER_CONTINUOUS_DELIVERIES_PER_S      5.0f
 /* [派生] 电机侧 8100 deg/s = 1350 rpm；输出轴 37.5 rpm = 5 发/s。 */
 #define LOADER_CONTINUOUS_SPEED_DEG_S      \
-    (LOADER_ANGLE_STEP * LOADER_CONTINUOUS_SHOTS_PER_S)
+    (LOADER_ANGLE_STEP * LOADER_CONTINUOUS_DELIVERIES_PER_S)
 /* [核心-连发启动] 每 ms 最大目标变化 10 deg/s，约 810 ms 升到 5 发/s。 */
 #define LOADER_CONTINUOUS_SLEW_PER_MS      10.0f
 
@@ -724,20 +773,20 @@
 #define FRICTION_SPEED_KD       0.0f     /* 当前关闭，避免放大测速噪声 */
 #define FRICTION_SPEED_MAX_OUT  8000.0f  /* [保护] 约为 C620 合法命令范围的 49% */
 
-/* [PID-拨弹速度] 误差单位电机侧 deg/s，输出为 C610 电流命令。 */
+/* [PID-拨投送速度度] 误差单位电机侧 deg/s，输出为 C610 电流命令。 */
 #define LOADER_SPEED_KP         1.666667f /* 等价 10 command/rpm */
 #define LOADER_SPEED_KI         0.0f      /* 当前关闭；连发存在约 2% 带载静差 */
 #define LOADER_SPEED_KD         0.0f      /* 当前关闭 */
 #define LOADER_SPEED_MAX_OUT    4000.0f   /* [保护] C610 最大命令的 40% */
 #define LOADER_SPEED_I_MAX      2000.0f   /* [保护] 启用 Ki 后的积分项限幅 */
 
-/* [PID-拨弹位置外环] 电机侧角误差(deg) -> 速度参考(deg/s)，只用于单发。 */
+/* [PID-供料位置外环] 电机侧角误差(deg) -> 速度参考(deg/s)，只用于单发。 */
 #define LOADER_ANGLE_KP         3.5f
 #define LOADER_ANGLE_KI         0.0f
 #define LOADER_ANGLE_KD         0.0f
 #define LOADER_ANGLE_MAX_OUT    6000.0f /* [保护] 单发内环速度参考限幅，deg/s */
 
-/* [固定] 摩擦轮只跑速度环；拨弹单发跑角度->速度串级，连发只跑速度环。 */
+/* [固定] 摩擦轮只跑速度环；供料单发跑角度->速度串级，连发只跑速度环。 */
 #define FRICTION_INIT_LOOP               SPEED_LOOP
 #define FRICTION_RUN_LOOP_STOP           SPEED_LOOP
 #define FRICTION_RUN_LOOP_ON             SPEED_LOOP
