@@ -1,0 +1,11 @@
+# 可选 1cm 细代价图覆盖：仅调整分辨率与全局静态层话题。
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      resolution: 0.01
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      resolution: 0.01
+      static_layer:
+        map_topic: /map_1cm

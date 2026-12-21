@@ -416,7 +416,17 @@ void Chassis_Update(Input_Data_t *input)
         follow_recovery_pending = 0U;
     }
 
-    Chassis_OmniInverse(filtered_vx, filtered_vy, 0.0f,
+    float wheel_vx = filtered_vx;
+    float wheel_vy = filtered_vy;
+#if ROBOT_PROFILE_SENTINEL
+    if (input->nav_active != 0U) {
+        const float projection = 0.7071067811865475f;
+        /* 45° X 型全向轮在滚动方向上的单位投影。 */
+        wheel_vx *= projection;
+        wheel_vy *= projection;
+    }
+#endif
+    Chassis_OmniInverse(wheel_vx, wheel_vy, 0.0f,
                                 CHASSIS_WHEEL_BASE, CHASSIS_WHEEL_RADIUS,
                                 translation_wheel_speed_rad_s);
     Chassis_OmniInverse(0.0f, 0.0f, filtered_wz,

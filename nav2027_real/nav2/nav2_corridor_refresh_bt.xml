@@ -1,0 +1,39 @@
+<?xml version="1.0"?>
+<!-- 真机走廊单点导航行为树（细栅格近点刷新试验）。
+     规划分支 5 Hz（200 ms）检查路径到期、IsPathValid + GlobalUpdatedGoal：
+       - PathExpiringTimer 的 0.40 s 是路径到期阈值；实际刷新时刻还受检查周期和
+         规划计算耗时影响，不承诺固定周期；
+       - 目标未变且现有路径未到期仍合法：Fallback 走 ReactiveSequence 成功，不重规划；
+       - 动态障碍使路径失效、路径到期或目标更新：立即 ComputePathToPose 重规划绕障。
+     恢复动作只清代价地图并等待，不包含 Spin / BackUp / DriveOnHeading，
+     避免恢复期间产生 wz 与云台 IMU Yaw 环对抗。 -->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode number_of_retries="3" name="NavigateRecovery">
+      <PipelineSequence name="PlanAndFollow">
+        <RateController hz="5.0">
+          <Fallback name="ReplanIfInvalidOrNewGoal">
+            <ReactiveSequence name="PathStillValid">
+              <Inverter>
+                <PathExpiringTimer seconds="0.40" path="{path}"/>
+              </Inverter>
+              <Inverter>
+                <GlobalUpdatedGoal/>
+              </Inverter>
+              <IsPathValid path="{path}"/>
+            </ReactiveSequence>
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+          </Fallback>
+        </RateController>
+        <FollowPath path="{path}" controller_id="FollowPath"/>
+      </PipelineSequence>
+      <Sequence name="ClearAndWait">
+        <ClearEntireCostmap name="ClearLocal"
+                            service_name="local_costmap/clear_entirely_local_costmap"/>
+        <ClearEntireCostmap name="ClearGlobal"
+                            service_name="global_costmap/clear_entirely_global_costmap"/>
+        <Wait wait_duration="2.0"/>
+      </Sequence>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

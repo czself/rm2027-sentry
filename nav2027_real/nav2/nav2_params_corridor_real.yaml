@@ -147,24 +147,36 @@ local_costmap:
         enabled: true
         footprint_clearing_enabled: true
         combination_method: 1
-        observation_sources: scan
+        # Keep raw rays for clearing and collision_monitor. Only mark from
+        # the second stream, with a freshness check if its publisher stalls.
+        observation_sources: "scan marks"
         scan:
           topic: /scan
           data_type: "LaserScan"
           clearing: true
-          marking: true
+          marking: false
           inf_is_valid: false
           obstacle_min_range: 0.10
           obstacle_max_range: 6.0
           raytrace_min_range: 0.10
           raytrace_max_range: 8.0
           max_obstacle_height: 2.0
+        marks:
+          topic: /scan_marking
+          data_type: "LaserScan"
+          clearing: false
+          marking: true
+          expected_update_rate: 0.5
+          inf_is_valid: false
+          obstacle_min_range: 0.10
+          obstacle_max_range: 6.0
+          max_obstacle_height: 2.0
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         # 走廊友好：半径略大于内切圆，靠墙代价高但不会把可通行区域封死。
         # 提速后适度放大膨胀半径与代价梯度，给侧向留安全余量。
-        cost_scaling_factor: 2.5
-        inflation_radius: 0.78
+        cost_scaling_factor: 2.0
+        inflation_radius: 0.85
       always_send_full_costmap: false
 
 global_costmap:
@@ -190,22 +202,38 @@ global_costmap:
         enabled: true
         footprint_clearing_enabled: true
         combination_method: 1
-        observation_sources: scan
+        # base_link 的二维扫描投到 map 会有小负 Z，故下放高度下限；上游三维高度过滤保持不变。
+        min_obstacle_height: -0.20
+        # Keep raw rays for clearing and collision_monitor. Only mark from
+        # the second stream, with a freshness check if its publisher stalls.
+        observation_sources: "scan marks"
         scan:
           topic: /scan
           data_type: "LaserScan"
           clearing: true
-          marking: true
+          marking: false
           inf_is_valid: false
+          min_obstacle_height: -0.20
           obstacle_min_range: 0.10
           obstacle_max_range: 6.0
           raytrace_min_range: 0.10
           raytrace_max_range: 8.0
           max_obstacle_height: 2.0
+        marks:
+          topic: /scan_marking
+          data_type: "LaserScan"
+          clearing: false
+          marking: true
+          expected_update_rate: 0.5
+          inf_is_valid: false
+          min_obstacle_height: -0.20
+          obstacle_min_range: 0.10
+          obstacle_max_range: 6.0
+          max_obstacle_height: 2.0
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
-        cost_scaling_factor: 2.5
-        inflation_radius: 0.78
+        cost_scaling_factor: 2.0
+        inflation_radius: 0.85
       always_send_full_costmap: false
 
 planner_server:
@@ -266,7 +294,8 @@ velocity_smoother:
   ros__parameters:
     use_sim_time: false
     smoothing_frequency: 20.0
-    scale_velocities: true
+    # Let x/y brake independently when the mixer changes angular speed.
+    scale_velocities: false
     feedback: "OPEN_LOOP"
     # [x, y, theta]；纯平移，theta 上限为 0。
     max_velocity: [0.80, 0.80, 6.5]
@@ -276,7 +305,8 @@ velocity_smoother:
     odom_topic: /odometry
     odom_duration: 0.1
     deadband_velocity: [0.0, 0.0, 0.0]
-    velocity_timeout: 0.5
+    # Four cycles at 20 Hz before braking if the idle publisher goes quiet.
+    velocity_timeout: 0.2
 
 # Nav2 Collision Monitor (Humble 1.1.18, nav2_collision_monitor 1.1.18)。
 # 参数名与 /home/myself/nav2027-native-20261201/deps/opt/ros/humble/share/
@@ -299,7 +329,7 @@ collision_monitor:
     PolygonStop:
       type: "polygon"
       # 停车安全圈：车体 0.56 x 0.60 + 少量余量。
-      points: [0.43, 0.0, 0.372, 0.215, 0.215, 0.372, 0.0, 0.43, -0.215, 0.372, -0.372, 0.215, -0.43, 0.0, -0.372, -0.215, -0.215, -0.372, -0.0, -0.43, 0.215, -0.372, 0.372, -0.215]
+      points: [0.36, 0.0, 0.312, 0.18, 0.18, 0.312, 0.0, 0.36, -0.18, 0.312, -0.312, 0.18, -0.36, 0.0, -0.312, -0.18, -0.18, -0.312, -0.0, -0.36, 0.18, -0.312, 0.312, -0.18]
       action_type: "stop"
       # 最多允许 3 个噪点进入该圈而不触发停车。
       max_points: 4
@@ -308,8 +338,8 @@ collision_monitor:
       enabled: true
     PolygonSlowdown:
       type: "polygon"
-      # 外圈减速区：进入后速度降为 40%。
-      points: [0.58, 0.0, 0.502, 0.29, 0.29, 0.502, 0.0, 0.58, -0.29, 0.502, -0.502, 0.29, -0.58, 0.0, -0.502, -0.29, -0.29, -0.502, -0.0, -0.58, 0.29, -0.502, 0.502, -0.29]
+      # 外圈减速区：进入后速度降为 50%。
+      points: [0.50, 0.0, 0.433, 0.25, 0.25, 0.433, 0.0, 0.50, -0.25, 0.433, -0.433, 0.25, -0.50, 0.0, -0.433, -0.25, -0.25, -0.433, -0.0, -0.50, 0.25, -0.433, 0.433, -0.25]
       action_type: "slowdown"
       slowdown_ratio: 0.50
       # 最多允许 4 个噪点进入该圈而不触发减速。

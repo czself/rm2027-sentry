@@ -1,0 +1,32 @@
+{
+  "name": "红方训练场 · 2026-12-21 中心往返轨迹 · RFID 待实测",
+  "side": "red",
+  "switch_verified": false,
+  "escape_verified": false,
+  "center": [2.25, -4.60],
+  "center_yaw_deg": -32,
+  "center_fix": [1.90, -4.91],
+  "A": [2.25, -4.60],
+  "B": [2.40, -5.27],
+  "home": [0.00, -0.40],
+  "home_fix": [-0.275, -0.75],
+  "outbound": [
+    [-0.64, -1.26], [-1.46, -2.58], [-2.26, -3.70], [-2.68, -4.64],
+    [-2.72, -4.93], [-2.68, -5.16], [-2.03, -5.44], [-0.62, -6.29],
+    [0.19, -6.51], [0.58, -6.48], [0.94, -6.27], [1.06, -6.15]
+  ],
+  "second_return": [],
+  "home_via": [2.10, -6.25],
+  "clearance_m": 0.46,
+  "estimated_speed_mps": 0.52,
+  "measured_out_s": 20.0,
+  "measured_back_s": 18.8,
+  "settle_s": 1.0,
+  "roundtrip_margin_s": 2.0,
+  "recovery_floor_hp": 150,
+  "exit_damage_p90": [110, 110],
+  "switch_damage_hp": 20,
+  "warning_margin_hp": 60,
+  "pressure_hp": 40,
+  "response_s": 1.0
+}

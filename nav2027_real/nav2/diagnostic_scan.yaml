@@ -1,0 +1,38 @@
+# Only layered on top of the real params in isolated scan diagnostics.
+# Raw rays clear old observations. The secondary stream can only mark.
+# collision_monitor and localization keep the unmodified /scan input.
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      obstacle_layer:
+        observation_sources: "scan marks"
+        scan:
+          marking: false
+          clearing: true
+        marks:
+          topic: /nav_probe/scan
+          data_type: LaserScan
+          marking: true
+          clearing: false
+          inf_is_valid: false
+          obstacle_min_range: 0.10
+          obstacle_max_range: 6.0
+          max_obstacle_height: 2.0
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      obstacle_layer:
+        observation_sources: "scan marks"
+        scan:
+          marking: false
+          clearing: true
+        marks:
+          topic: /nav_probe/scan
+          data_type: LaserScan
+          marking: true
+          clearing: false
+          inf_is_valid: false
+          obstacle_min_range: 0.10
+          obstacle_max_range: 6.0
+          max_obstacle_height: 2.0

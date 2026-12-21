@@ -13,7 +13,9 @@ If the bag has no usable /scan, the 2D map falls back to the original
 "3D slice at z in [0.18, 1.20]" projection.
 
 No ROS runtime / no nodes are started: bags are read directly via sqlite3 and
-the messages are decoded from CDR.
+the messages are decoded from CDR. Scan/pose pairing uses header acquisition
+time, never bag receive time. Zero, negative, or malformed header stamps are
+rejected; an unusable raycast input must not be repaired with receive times.
 """
 
 import argparse
@@ -57,13 +59,18 @@ def read_pcd(path):
         fields = header['FIELDS'].split()
         sizes = [int(v) for v in header['SIZE'].split()]
         types = header['TYPE'].split()
-        counts = [int(v) for v in header['COUNT'].split()]
+        counts = ([int(v) for v in header['COUNT'].split()]
+                  if 'COUNT' in header else [1] * len(fields))
         npoints = int(header['POINTS'])
         data_kind = header['DATA'].lower()
         if data_kind != 'binary':
             raise RuntimeError('only binary PCD is supported, got %s' % data_kind)
         if not ({'x', 'y', 'z'} <= set(fields)):
             raise RuntimeError('PCD must contain x y z, got %s' % fields)
+        if (npoints <= 0 or len(set(fields)) != len(fields)
+                or not len(fields) == len(sizes) == len(types) == len(counts)
+                or any(c != 1 for c in counts)):
+            raise RuntimeError('expected a nonempty PCD with scalar fields')
         if any(t != 'F' or s != 4 for t, s in zip(types, sizes)):
             raise RuntimeError('expected float32 PCD fields')
         dtype = np.dtype([(name, '<f4') for name in fields])
@@ -71,6 +78,8 @@ def read_pcd(path):
     if pts.size != npoints:
         raise RuntimeError('short PCD read: %d/%d' % (pts.size, npoints))
     xyz = np.column_stack([pts['x'], pts['y'], pts['z']]).astype(np.float64)
+    if not np.isfinite(xyz).all():
+        raise RuntimeError('nonfinite coordinates in PCD')
     inten = (pts['intensity'].astype(np.float32)
              if 'intensity' in fields else np.zeros(npoints, dtype=np.float32))
     return xyz, inten, fields, header
@@ -130,13 +139,21 @@ def _cdr_payload(data):
     return data[4:]
 
 
+def _header_stamp_ns(sec, nanosec):
+    """Validate a real-hardware acquisition stamp without losing ns precision."""
+    if sec < 0 or not 0 <= nanosec < 1_000_000_000 or (sec == 0 and nanosec == 0):
+        raise ValueError('invalid header stamp: sec=%d nanosec=%d' % (sec, nanosec))
+    return sec * 1_000_000_000 + nanosec
+
+
 def decode_odom(data):
-    """Return dict with x, y, z, qx, qy, qz, qw, yaw."""
+    """Return acquisition stamp_ns and x, y, z, qx, qy, qz, qw, yaw."""
     buf = _cdr_payload(data)
     off = 0
     off = _align(off, 4)
-    _sec, off = _i32(buf, off)
-    _nsec, off = _u32(buf, off)
+    sec, off = _i32(buf, off)
+    nsec, off = _u32(buf, off)
+    stamp_ns = _header_stamp_ns(sec, nsec)
     off = _skip_string(buf, off)   # header.frame_id
     off = _skip_string(buf, off)   # child_frame_id
     off = _align(off, 8)
@@ -144,9 +161,12 @@ def decode_odom(data):
     off += 24
     off = _align(off, 8)
     qx, qy, qz, qw = struct.unpack_from('<4d', buf, off)
+    if (not all(math.isfinite(v) for v in (x, y, z))
+            or not abs(qx*qx + qy*qy + qz*qz + qw*qw - 1.0) < 0.01):
+        raise ValueError('invalid odometry pose')
     yaw = math.atan2(2.0 * (qw * qz + qx * qy),
                      1.0 - 2.0 * (qy * qy + qz * qz))
-    return {'x': x, 'y': y, 'z': z, 'qx': qx, 'qy': qy, 'qz': qz,
+    return {'stamp_ns': stamp_ns, 'x': x, 'y': y, 'z': z, 'qx': qx, 'qy': qy, 'qz': qz,
             'qw': qw, 'yaw': yaw}
 
 
@@ -154,18 +174,23 @@ def decode_laserscan(data):
     buf = _cdr_payload(data)
     off = 0
     off = _align(off, 4)
-    _sec, off = _i32(buf, off)
-    _nsec, off = _u32(buf, off)
+    sec, off = _i32(buf, off)
+    nsec, off = _u32(buf, off)
+    stamp_ns = _header_stamp_ns(sec, nsec)
     n, off = _u32(buf, off)
     frame = buf[off:off + n].rstrip(b'\x00').decode('utf-8', 'replace')
     off = _align(off + n, 4)
     (angle_min, angle_max, angle_increment, _time_inc, _scan_time,
      range_min, range_max) = struct.unpack_from('<7f', buf, off)
+    if (not all(math.isfinite(v) for v in (angle_min, angle_max, angle_increment,
+                                            range_min, range_max))
+            or angle_increment <= 0 or angle_max <= angle_min or not 0 <= range_min < range_max):
+        raise ValueError('invalid scan geometry')
     off += 28
     count, off = _u32(buf, off)
     off = _align(off, 4)
     ranges = np.frombuffer(buf, dtype='<f4', count=count, offset=off)
-    return {'frame_id': frame, 'angle_min': angle_min,
+    return {'stamp_ns': stamp_ns, 'frame_id': frame, 'angle_min': angle_min,
             'angle_max': angle_max, 'angle_increment': angle_increment,
             'range_min': range_min, 'range_max': range_max,
             'ranges': ranges.astype(np.float64)}
@@ -245,21 +270,25 @@ def load_bag(bag_dir):
         try:
             try:
                 rows = con.execute(
-                    'select t.name, m.timestamp, m.data from messages m '
+                    'select t.name, m.data from messages m '
                     'join topics t on m.topic_id = t.id '
                     'where t.name in (?, ?, ?) order by m.timestamp',
                     ('/scan', '/odometry', '/aft_mapped_to_init'))
             except sqlite3.OperationalError as exc:
                 print('      WARN: skipping unreadable bag file %s (%s)' % (os.path.basename(db), exc))
                 continue
-            for name, stamp, blob in rows:
+            for name, blob in rows:
                 try:
+                    # Different DDS/bridge delays can make receive-time matching
+                    # pair a scan with a pose from a different physical instant.
+                    message = decode_laserscan(blob) if name == '/scan' else decode_odom(blob)
+                    sample = (message['stamp_ns'], message)
                     if name == '/scan':
-                        scans.append((int(stamp), decode_laserscan(blob)))
+                        scans.append(sample)
                     elif name == '/odometry':
-                        odom.append((int(stamp), decode_odom(blob)))
+                        odom.append(sample)
                     else:
-                        aft.append((int(stamp), decode_odom(blob)))
+                        aft.append(sample)
                 except Exception as exc:
                     print('      WARN: decode %s failed: %s' % (name, exc))
         finally:
@@ -478,21 +507,21 @@ def raycast_map(scans, poses, pose_ts, traj_xy, candidate_xy, resolution,
     if width * height > 12_000_000:
         raise RuntimeError('raycast grid too large: %dx%d' % (width, height))
 
-    free_visits = np.zeros((height, width), dtype=np.uint16)
-    hit_counts = np.zeros((height, width), dtype=np.uint16)
+    free_visits = np.zeros((height, width), dtype=np.uint32)
+    hit_counts = np.zeros((height, width), dtype=np.uint32)
     mask = np.zeros((height, width), dtype=np.uint8)
 
     for px, py, yaw, ang, fr, hit_flag in sampled:
         mask.fill(0)
-        ox = int(np.clip(round((px - origin[0]) / resolution),
+        ox = int(np.clip(np.floor((px - origin[0]) / resolution),
                          0, width - 1))
-        oy = int(np.clip(round((py - origin[1]) / resolution),
+        oy = int(np.clip(np.floor((py - origin[1]) / resolution),
                          0, height - 1))
         ex = px + fr * np.cos(yaw + ang)
         ey = py + fr * np.sin(yaw + ang)
-        ix = np.clip(np.round((ex - origin[0]) / resolution).astype(np.int32),
+        ix = np.clip(np.floor((ex - origin[0]) / resolution).astype(np.int32),
                      0, width - 1)
-        iy = np.clip(np.round((ey - origin[1]) / resolution).astype(np.int32),
+        iy = np.clip(np.floor((ey - origin[1]) / resolution).astype(np.int32),
                      0, height - 1)
         segs = np.stack([
             np.stack([np.full(ix.size, ox, dtype=np.int32),
@@ -502,7 +531,11 @@ def raycast_map(scans, poses, pose_ts, traj_xy, candidate_xy, resolution,
         cv2.polylines(mask, segs, False, 1, 1)
         free_visits += mask
         if np.any(hit_flag):
-            np.add.at(hit_counts, (iy[hit_flag], ix[hit_flag]), 1)
+            hit_cells = np.unique(
+                iy[hit_flag].astype(np.int64) * width +
+                ix[hit_flag].astype(np.int64))
+            hit_y, hit_x = np.divmod(hit_cells, width)
+            np.add.at(hit_counts, (hit_y, hit_x), 1)
 
     log_odds = (free_delta * free_visits.astype(np.float32)
                 + (hit_delta - free_delta) * hit_counts.astype(np.float32))
@@ -528,7 +561,7 @@ def raycast_map(scans, poses, pose_ts, traj_xy, candidate_xy, resolution,
     traj_cells[tiy[tv], tix[tv]] = True
     dist_m = ndimage.distance_transform_edt(~traj_cells) * resolution
     strong = log_odds >= strong_wall_logodds
-    force_free = (dist_m <= corridor_radius) & ~strong
+    force_free = (dist_m <= corridor_radius) & ~strong & ~occupied
     grid[force_free] = 254
 
     return grid, origin, width, height, log_odds, len(sampled)
@@ -896,9 +929,8 @@ def main():
             print('      WARN: comparison render failed: %s' % exc)
 
     print('[6/6] summary')
-    print('      mode=%s  points %s -> %d  dynamic_removed=%d'
-          % (mode, old_points if old_points is not None else '?',
-             len(clean_xyz), int(dynamic.sum())))
+    print('      mode=%s  source points %d -> %d  dynamic_removed=%d'
+          % (mode, len(xyz), len(clean_xyz), int(dynamic.sum())))
     print('      grid %dx%d origin=(%.3f, %.3f) res=%.3f'
           % (width, height, origin[0], origin[1], args.resolution))
     print('      occupied=%d free=%d unknown=%d isolated=%d'
@@ -940,7 +972,11 @@ def load_trajectory(bag_dir):
             for (blob,) in con.execute(
                     'select data from messages where topic_id=? order by timestamp',
                     (found[0],)):
-                m = decode_odom(blob)
+                try:
+                    m = decode_odom(blob)
+                except (ValueError, struct.error) as exc:
+                    print('      WARN: decode trajectory odometry failed: %s' % exc)
+                    continue
                 rows.append((m['x'], m['y'], m['z'], m['yaw']))
         finally:
             con.close()
@@ -953,6 +989,8 @@ def load_trajectory(bag_dir):
     if not keep.all():
         print('      dropped %d invalid trajectory samples' % int((~keep).sum()))
         traj = traj[keep]
+    if not len(traj):
+        raise RuntimeError('no usable trajectory samples')
     return traj[:, :3], traj[:, 3], db_files
 
 

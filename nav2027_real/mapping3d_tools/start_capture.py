@@ -9,24 +9,18 @@ import sys
 import time
 import yaml
 
+from capture_session import PRIMARY, active_session, running_groups, stop_groups
+
 tools = Path(__file__).resolve().parent
 root = tools.parent
 active = root / 'maps3d' / 'active_session'
 if active.exists():
-    previous = Path(active.read_text().strip())
-    manifest = json.loads((previous / 'processes.json').read_text())
-    for name in ('mapping', 'bag', 'cloud'):
-        pid = manifest.get(name)
-        if not pid:
-            continue
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            continue
-        sys.exit(f'Capture process {name} pid={pid} still exists; inspect before starting another capture')
+    previous, manifest = active_session(root)
+    running = running_groups(previous, manifest)
+    if any(name in running for name in PRIMARY):
+        sys.exit(f'Capture is still running: {running}')
 session = root / 'maps3d' / datetime.datetime.now().strftime('corridor_%Y%m%d_%H%M%S')
 session.mkdir(parents=True, exist_ok=False)
-active.write_text(str(session) + '\n')
 (session / 'config').mkdir()
 for name in ('point_lio_mid360_real.yaml', 'real_mapping.launch.py',
              'odom_base_bridge.py', 'slam_corridor_real.yaml'):
@@ -83,7 +77,13 @@ def start(name, command):
                             stderr=subprocess.STDOUT, start_new_session=True)
     log.close()
     processes[name] = proc.pid
-    (session / 'processes.json').write_text(json.dumps(processes, indent=2))
+    tmp = session / 'processes.json.tmp'
+    tmp.write_text(json.dumps(processes, indent=2))
+    tmp.replace(session / 'processes.json')
+    if len(processes) == 1:
+        pointer = session / 'active_session.tmp'
+        pointer.write_text(str(session) + '\n')
+        pointer.replace(active)
     return proc
 
 bag = start('bag', ['ros2', 'bag', 'record', '-s', 'sqlite3', '-o', str(session / 'bag'),
@@ -105,6 +105,7 @@ start('desktop', ['python3', str(tools / 'wait_desktop.py'), str(session)])
 time.sleep(2)
 for name, proc in (('bag', bag), ('cloud', cloud), ('mapping', mapping)):
     if proc.poll() is not None:
+        stop_groups(session, processes)
         sys.exit(f'{name} exited {proc.returncode}; inspect {session}/{name}.log')
 print(session)
 print(json.dumps(processes))

@@ -1,6 +1,38 @@
-# RM2027 真机走廊 Nav2
+# RM2027 哨兵实机导航
 
-本目录只负责真机走廊单点导航的 Nav2 配置、启动与统一入口，不包含感知、仿真和电机控制。
+[2027 联盟赛 3V3 哨兵决策](sentry_decision/README.md) · 在已有导航栈上运行 `./run_real_nav.sh decision`，默认只发布决策状态，不发送导航目标。
+
+实机运行在小主机的 `~/nav2027_real`。当前场地采用 Point-LIO、三维先验点云定位与 Nav2 二维代价地图。详见[场地导航实测与复查方法](../c-board/docs/navigation/arena_nav_20261220.md)。
+
+- `./run_real_nav.sh nav3d` 启动自动初定位，连续 5 次通过 GICP 门控且导航输入有效后才启动 Nav2。原始 `/scan` 供防撞和清空，`/scan_marking` 只标记障碍。启动命令不发目标。
+- `./run_real_nav.sh diag3d` 启动隔离诊断，最终速度输出到 `/nav_diagnostic/cmd_vel`。`diagscan3d` 在隔离模式下使用双源障碍层。
+- `./run_real_nav.sh trial3d` 启动低速隔离测试。平滑器对 x、y 各限幅 0.105 m/s，角速度为零。碰撞监控保留在限幅之后，最终速度只发往 `/nav_trial/cmd_vel`。本入口不转发到底盘，也不发送目标。测试前需核对实际话题连接和其他控制来源。
+- `python3 tools/livox_temperature.py` 直接查询雷达核心温度和 HMS，支持驱动运行或退出时使用。
+- 在接有 C 板 DAP 的操作电脑上，用 `python3 tools/temperature_monitor.py --status` 查看雷达与电机温度。
+- 下文保留走廊测试及 AMCL 备选配置。场地参数以小主机当前部署和实测记录为准。
+
+## 实车温度告警
+
+在操作电脑的仓库 `nav2027_real/` 目录执行。已有服务运行时直接查状态即可。后台进程属于当前用户会话，重启电脑后需要再次启动。
+
+```bash
+systemd-run --user --collect --unit=rm2027-thermal --property=Type=exec \
+  /usr/bin/python3 -u "$PWD/tools/temperature_monitor.py"
+python3 tools/temperature_monitor.py --status
+journalctl --user -u rm2027-thermal -f
+```
+
+每 2 秒采集一次。达到任一档位，本机桌面弹窗并播放提示音，持续超限每 60 秒再提醒。低于对应阈值 3°C 后解除该档。连续 7 秒无有效读数会报告中断。只提供告警，不发控制指令，也不改变导航或电机保护。默认值是现场提醒设置，不代表厂家温度上限。
+
+| 部件 | 预警 | 高温 | 数据来源 |
+| --- | ---: | ---: | --- |
+| MID-360 系列核心 | 65°C | 75°C | SSH 调用车载 `~/nav2027_real/tools/livox_temperature.py --stream`。同时识别 [Livox HMS 温度告警](https://github.com/Livox-SDK/livox_wiki_en/blob/master/source/tutorials/new_product/mid360/hms_code_mid360.rst) |
+| 四个底盘轮、左右摩擦轮、云台偏航及俯仰 | 70°C | 85°C | 通过本机 CMSIS-DAP 只读 C 板实时 CAN 反馈，逐台检查在线状态 |
+| M2006 拨弹电机 | — | — | [C610 说明书](https://rm-static.djicdn.com/tem/RM%20C610%E6%97%A0%E5%88%B7%E7%94%B5%E6%9C%BA%E8%B0%83%E9%80%9F%E5%99%A8%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E%20%E5%8F%91%E5%B8%83%E7%89%88.pdf)中反馈帧 DATA[6] 为空。只显示 CAN 在线状态，测温需额外传感器 |
+
+保持操作电脑登录，桌面通知和音频可用。小主机需可通过 SSH 免交互访问，默认 `myself@10.101.4.69`。电机采集需要本机 OpenOCD、gdb-multiarch、arm-none-eabi-objcopy 和与实机匹配的 `c-board/build-sentinel/output/app.elf`。GDB 仅解析本地 ELF。DAP 拔掉后电机读数不可用，雷达仍独立采集。
+
+用 `systemctl --user stop rm2027-thermal` 停止监测，刷板或使用其他调试器前先释放探针。修改预警值时在启动命令末尾添加 `--lidar 65 75 --motor 70 85` 并替换相应数值。当前快照保存在 `$XDG_RUNTIME_DIR/rm2027-thermal.json`，过期时不应使用。
 
 ## 硬件与公共契约
 
@@ -9,7 +41,7 @@
 - 感知侧提供：
   - TF：`map -> odom -> base_link -> front_mid360`
   - 话题：`/odometry`、`/scan`、`/map`
-- Nav2 输出：`/cmd_vel`（`velocity_smoother` 的 `cmd_vel_smoothed` remap）。
+- 正常导航时 `velocity_smoother` 输出 `cmd_vel_smoothed`，经 `collision_monitor` 后输出 `/cmd_vel`。
 - 统一环境：`ROS_DOMAIN_ID=0`、`use_sim_time:=false`、根命名空间 `/`。
 - `ROS_LOCALHOST_ONLY=1`：`auto_aim.service` 中的 `rm_serial_driver` 以该模式运行，
   导航必须与它一致，否则 `/cmd_vel` 无法送达。感知进程也必须使用同一设置；
@@ -85,8 +117,7 @@ cd ~/nav2027_real
 
 ## 无电机运行
 
-本目录的脚本只启动感知与 Nav2，不启动仿真、不启动电机驱动、不主动发布非零
-`/cmd_vel`。感知 launch 会启动 Livox 驱动和 Point-LIO，这是传感器链路，不是底盘电机。
+定位与导航启动入口不会自动发目标。小主机已有串口驱动，`nav3d` 的输出可到达底盘，`tools/nav_move.py` 与 `tools/sentry_hold_guard.py` 会发实车目标。隔离排查请使用上述诊断入口。
 真机运动还需要：
 
 1. `rm_serial_driver` 或等价底盘驱动运行；
@@ -94,7 +125,7 @@ cd ~/nav2027_real
 3. 急停/遥控接管可用；
 4. 第一次测试轮子离地或底盘架空。
 
-## 窄走廊重点微调参数
+## 早期窄走廊调参记录（非当前场地配置）
 
 | 参数 | 当前值 | 调整方向 |
 | --- | --- | --- |

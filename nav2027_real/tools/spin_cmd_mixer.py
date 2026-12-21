@@ -35,7 +35,7 @@ class SpinCmdMixer(Node):
         self.declare_parameter("idle_spin_wz", 0.0)
         self.declare_parameter("spin_when_idle", False)
         self.declare_parameter("moving_threshold", 0.015)
-        self.declare_parameter("phase_lead_s", 0.08)
+        self.declare_parameter("phase_lead_s", 0.0)
         self.declare_parameter("idle_hold_delay_s", 0.25)
 
         self.spin_wz = self._clamp(float(self.get_parameter("spin_wz").value))
@@ -49,6 +49,8 @@ class SpinCmdMixer(Node):
         self.gicp_healthy = False
         self.last_moving_time = 0.0
         self.last_cmd_time = 0.0
+        # True only while the mixer's own idle spin is the last published command.
+        self.hold_active = False
 
         in_topic = self.get_parameter("input_topic").value
         out_topic = self.get_parameter("output_topic").value
@@ -75,6 +77,7 @@ class SpinCmdMixer(Node):
         return max(-MAX_ABS_SPIN_WZ, min(MAX_ABS_SPIN_WZ, val))
 
     def on_params(self, params):
+        idle_before = self._effective_idle_wz()
         for p in params:
             if p.name == "spin_wz":
                 self.spin_wz = self._clamp(float(p.value))
@@ -86,21 +89,45 @@ class SpinCmdMixer(Node):
                 self.moving_threshold = max(0.0, float(p.value))
             elif p.name == "phase_lead_s":
                 self.phase_lead_s = max(0.0, min(0.25, float(p.value)))
+        self._release_hold_if_idle_ended(idle_before, "parameters")
         return SetParametersResult(successful=True)
 
     def on_spin_topic(self, msg):
+        idle_before = self._effective_idle_wz()
         self.spin_wz = self._clamp(float(msg.data))
         self.get_logger().info(f"Updated spin_wz via topic: {self.spin_wz:.2f} rad/s")
+        self._release_hold_if_idle_ended(idle_before, "spin topic")
 
     def on_idle_spin_topic(self, msg):
+        idle_before = self._effective_idle_wz()
         self.idle_spin_wz = self._clamp(float(msg.data))
         self.get_logger().info(f"Updated idle_spin_wz via topic: {self.idle_spin_wz:.2f} rad/s")
+        self._release_hold_if_idle_ended(idle_before, "idle topic")
 
     def on_nav_active(self, msg):
+        idle_before = self._effective_idle_wz()
         self.nav_active = bool(msg.data)
+        self._release_hold_if_idle_ended(idle_before, "nav_active")
 
     def on_gicp_healthy(self, msg):
+        idle_before = self._effective_idle_wz()
         self.gicp_healthy = bool(msg.data)
+        self._release_hold_if_idle_ended(idle_before, "gicp_healthy")
+
+    def _release_hold_if_idle_ended(self, idle_before, reason):
+        # While holding, the mixer itself keeps republishing idle spin upstream.
+        # Once idle ends without a newer driving command, send one zero request
+        # immediately so velocity_smoother starts braking instead of waiting for
+        # velocity_timeout with the old idle command as its last input.
+        if abs(idle_before) <= 1e-4 or abs(self._effective_idle_wz()) > 1e-4:
+            return
+        if not self.hold_active:
+            return
+        self.hold_active = False
+        self.pub.publish(Twist())
+        self.get_logger().info(
+            f"hold ended ({reason}): sent immediate zero upstream to smoother"
+        )
 
     def _effective_idle_wz(self):
         if not (self.nav_active and self.gicp_healthy):
@@ -122,6 +149,7 @@ class SpinCmdMixer(Node):
 
         if moving:
             self.last_moving_time = now
+            self.hold_active = False
             wz_out = self.spin_wz if abs(self.spin_wz) > 1e-4 else wz
             if abs(wz_out) > 1e-4 and self.phase_lead_s > 0.0:
                 ang = -wz_out * self.phase_lead_s
@@ -136,7 +164,12 @@ class SpinCmdMixer(Node):
             out.linear.x = 0.0
             out.linear.y = 0.0
             idle_wz = self._effective_idle_wz()
-            out.angular.z = idle_wz if abs(idle_wz) > 1e-4 else wz
+            if abs(idle_wz) > 1e-4:
+                out.angular.z = idle_wz
+                self.hold_active = True
+            else:
+                out.angular.z = wz
+                self.hold_active = False
         self.pub.publish(out)
 
     def on_idle_timer(self):
@@ -150,6 +183,7 @@ class SpinCmdMixer(Node):
             return
         out = Twist()
         out.angular.z = idle_wz
+        self.hold_active = True
         self.pub.publish(out)
 
 

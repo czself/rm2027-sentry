@@ -1,42 +1,41 @@
 #!/usr/bin/env python3
 """Save the paired 2D map and gracefully finish this capture's processes."""
-import json
 import os
 from pathlib import Path
-import signal
 import subprocess
 import sys
-import time
+
+from capture_session import (PRIMARY, active_session, read_results,
+                             running_groups, stop_groups, validate_bag)
 
 root = Path(__file__).resolve().parent.parent
-session = Path((root / 'maps3d' / 'active_session').read_text().strip())
-processes = json.loads((session / 'processes.json').read_text())
+session, processes = active_session(root)
+live = running_groups(session, processes)
+if not any(name in live for name in PRIMARY):
+    sys.exit(f'No running capture for {session}. Preserving maps and process groups.')
 try:
+    if 'mapping' not in live:
+        raise RuntimeError('mapping exited before 2D save')
     with (session / 'save_2d.log').open('ab') as log:
         result = subprocess.run(['ros2', 'run', 'nav2_map_server', 'map_saver_cli', '-f',
                                  str(session / 'map_2d'), '--ros-args', '-p', 'save_map_timeout:=10.0'],
                                 stdout=log, stderr=subprocess.STDOUT, timeout=30)
         print('2D save exit:', result.returncode)
-except subprocess.TimeoutExpired:
-    print('2D map save timed out; still finalizing 3D data')
-for name in ('bag', 'cloud', 'mapping', 'desktop', 'view_frame', 'coverage'):
-    pid = processes.get(name)
-    if not pid:
-        continue
-    try:
-        os.killpg(pid, signal.SIGINT)
-    except ProcessLookupError:
-        pass
-time.sleep(4)
+except (subprocess.TimeoutExpired, RuntimeError, OSError) as exc:
+    print(f'2D save unavailable ({exc}), still finalizing 3D data')
+finally:
+    stop_groups(session, live)
+
 meta_file = session / 'bag' / 'metadata.yaml'
-if (not meta_file.exists()) or meta_file.stat().st_size == 0:
-    pid = processes.get('bag')
-    proc = Path('/proc') / str(pid) / 'stat'
-    running = proc.exists() and proc.read_text().split(') ', 1)[1].split()[0] != 'Z'
-    if not running:
-        with (session / 'bag_reindex.log').open('ab') as log:
-            subprocess.run(['ros2', 'bag', 'reindex', '-s', 'sqlite3', str(session / 'bag')],
-                           stdout=log, stderr=subprocess.STDOUT, timeout=60)
+if not meta_file.is_file() or not meta_file.stat().st_size:
+    with (session / 'bag_reindex.log').open('ab') as log:
+        subprocess.run(['ros2', 'bag', 'reindex', '-s', 'sqlite3', str(session / 'bag')],
+                       stdout=log, stderr=subprocess.STDOUT, timeout=60, check=True)
+validate_bag(session)
+for filename in ('map_3d_clean.pcd', 'map_2d_from_3d.pgm', 'map_2d_from_3d.yaml',
+                 'map_3d_clean_stats.json'):
+    if (session / filename).exists():
+        sys.exit(f'Already processed {session}, preserving existing {filename}')
 print(session)
 
 # Turn the raw capture into ready-to-use 3D/2D maps and print a quality report.
@@ -79,50 +78,50 @@ if prepare.exists():
 else:
     print('[prepare] MISSING:', prepare)
 
-stats_path = session / 'map_3d_clean_stats.json'
-if stats_path.exists():
-    try:
-        st = json.loads(stats_path.read_text())
-        gc = st.get('grid_counts', {})
-        bmin, bmax = st.get('clean_bbox_min'), st.get('clean_bbox_max')
-        zrange = (bmax[2] - bmin[2]) if bmin and bmax else float('nan')
-        hall = st.get('hall', {})
-        ray = st.get('raycast') or {}
-        print('===== 3D map quality report =====')
-        print('mode                :', st.get('mode'))
-        print('points              : source %s -> clean %s'
-              % (st.get('source_points'), st.get('clean_points')))
-        print('removed             : self %s, dynamic %s'
-              % (st.get('removed_self_points'), st.get('dynamic_removed')))
-        if bmin and bmax:
-            print('clean bbox          : min %s max %s'
-                  % ([round(v, 3) for v in bmin], [round(v, 3) for v in bmax]))
-            print('Z range             : %.3f m' % zrange)
-        print('ground p05 / median : %.3f / %.3f m'
-              % (st.get('ground_p05_z_m', float('nan')),
-                 st.get('ground_band_median_z_m', float('nan'))))
-        print('revisit z spread    : %.3f m (median, ground cells)'
-              % st.get('revisit_ground_z_spread_median_m', float('nan')))
-        print('2D grid             : %sx%s @ %.3f m'
-              % (st.get('grid_width'), st.get('grid_height'),
-                 st.get('resolution', float('nan'))))
-        print('grid states         : occupied %s free %s unknown %s isolated %s'
-              % (gc.get('occupied'), gc.get('free'), gc.get('unknown'),
-                 gc.get('isolated_occupied')))
-        if hall:
-            print('hall clarity        : occ %.1f%% free %.1f%% largest_free %.1f%%'
-                  % (100.0 * hall.get('occ_ratio', 0.0),
-                     100.0 * hall.get('free_ratio', 0.0),
-                     100.0 * hall.get('largest_free_frac', 0.0)))
-        if ray:
-            print('raycast             : %s scans, %.2f s, stride %s'
-                  % (ray.get('scans_used'), ray.get('elapsed_s', 0.0),
-                     ray.get('scan_stride')))
-        print('=================================')
-    except Exception as exc:
-        print('[report] failed to read %s: %s' % (stats_path, exc))
-elif prepare_ok:
-    print('[report] WARN: %s missing' % stats_path)
+if not prepare_ok:
+    sys.exit('[prepare] no valid new map, see prepare_3d_map.log')
+
+
+def print_report(st):
+    gc = st.get('grid_counts', {})
+    bmin, bmax = st.get('clean_bbox_min'), st.get('clean_bbox_max')
+    zrange = (bmax[2] - bmin[2]) if bmin and bmax else float('nan')
+    hall = st.get('hall', {})
+    ray = st.get('raycast') or {}
+    print('===== 3D map quality report =====')
+    print('mode                :', st.get('mode'))
+    print('points              : source %s -> clean %s'
+          % (st.get('source_points'), st.get('clean_points')))
+    print('removed             : self %s, dynamic %s'
+          % (st.get('removed_self_points'), st.get('dynamic_removed')))
+    if bmin and bmax:
+        print('clean bbox          : min %s max %s'
+              % ([round(v, 3) for v in bmin], [round(v, 3) for v in bmax]))
+        print('Z range             : %.3f m' % zrange)
+    print('ground p05 / median : %.3f / %.3f m'
+          % (st.get('ground_p05_z_m', float('nan')),
+             st.get('ground_band_median_z_m', float('nan'))))
+    print('revisit z spread    : %.3f m (median, ground cells)'
+          % st.get('revisit_ground_z_spread_median_m', float('nan')))
+    print('2D grid             : %sx%s @ %.3f m'
+          % (st.get('grid_width'), st.get('grid_height'),
+             st.get('resolution', float('nan'))))
+    print('grid states         : occupied %s free %s unknown %s isolated %s'
+          % (gc.get('occupied'), gc.get('free'), gc.get('unknown'),
+             gc.get('isolated_occupied')))
+    if hall:
+        print('hall clarity        : occ %.1f%% free %.1f%% largest_free %.1f%%'
+              % (100.0 * hall.get('occ_ratio', 0.0),
+                 100.0 * hall.get('free_ratio', 0.0),
+                 100.0 * hall.get('largest_free_frac', 0.0)))
+    if ray:
+        print('raycast             : %s scans, %.2f s, stride %s'
+              % (ray.get('scans_used'), ray.get('elapsed_s', 0.0),
+                 ray.get('scan_stride')))
+    print('=================================')
+
+
+print_report(read_results(session))
 
 for name in ('capture_status.json', 'map_3d.pcd', 'map_3d_clean.pcd',
              'map_2d_from_3d.pgm', 'map_2d_from_3d.yaml',

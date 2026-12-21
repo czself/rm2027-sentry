@@ -24,8 +24,93 @@ def generate_launch_description():
         description='可选地图 YAML。留空时假设感知/其他节点已发布 /map；'
                     '填写时由 nav2_map_server 读取该文件并发布 /map。')
 
+    isolation_arg = DeclareLaunchArgument(
+        'isolate_output', default_value='false', choices=['true', 'false'],
+        description='Send collision monitor output to a diagnostic topic only.')
+    trial_arg = DeclareLaunchArgument(
+        'trial_output', default_value='false', choices=['true', 'false'],
+        description='Limit translation and send only to /nav_trial/cmd_vel.')
+    dual_arg = DeclareLaunchArgument(
+        'dual_scan', default_value='false', choices=['true', 'false'],
+        description='Use 3D-supported obstacle marking, keeping /scan for clearing and collision_monitor.')
+    scan_arg = DeclareLaunchArgument(
+        'compare_scan', default_value='false', choices=['true', 'false'],
+        description='Compare weak near returns in isolated costmaps only.')
+
     def launch_setup(context, *args, **kwargs):
+        selected_bt_xml = bt_xml
+        isolate = LaunchConfiguration('isolate_output').perform(context) == 'true'
+        trial = LaunchConfiguration('trial_output').perform(context) == 'true'
+        compare = LaunchConfiguration('compare_scan').perform(context) == 'true'
+        dual = LaunchConfiguration('dual_scan').perform(context) == 'true'
+        if dual and (compare or isolate or trial):
+            raise ValueError('Production marking and isolated modes cannot be combined')
+        if compare and not isolate:
+            raise ValueError('compare_scan requires isolate_output:=true')
+        if trial and isolate:
+            raise ValueError('Select exactly one isolated output')
+        monitor_remaps = []
+        smoother_params = [params_file]
+        gain_fix = os.environ.get("NAV2027_NAV_GAIN_FIX") == "1"
+        if gain_fix:
+            gain_file = os.path.join(here, "nav_gain_sqrt2.yaml")
+            smoother_params.append(gain_file)
+        if isolate:
+            monitor_remaps = [('/cmd_vel', '/nav_diagnostic/cmd_vel')]
+        if trial:
+            monitor_remaps = [('/cmd_vel', '/nav_trial/cmd_vel')]
+            # Limit before collision_monitor so slowdown still halves the command.
+            # The diagonal limit is sqrt(2) * 0.105 = 0.1485 m/s.
+            smoother_params.append({
+                'max_velocity': [0.105, 0.105, 0.0],
+                'min_velocity': [-0.105, -0.105, 0.0],
+                'velocity_timeout': 0.15,
+            })
         map_yaml = LaunchConfiguration('map').perform(context)
+
+        costmap_params = [params_file]
+        fine_grid = os.environ.get('NAV2027_FINE_GRID') == '1'
+        if fine_grid:
+            costmap_params.append(os.path.join(here, 'fine_grid_1cm.yaml'))
+        if os.environ.get('NAV2027_BODY_DIAMETER_CM') == '60':
+            costmap_params.append(os.path.join(here, 'footprint_60cm.yaml'))
+            print('[real_nav2] NAV2027_BODY_DIAMETER_CM=60: 用户给定车身最大直径'
+                  ' 60cm，规划预留 5cm；Humble 默认 16 边形 robot_radius=0.357m'
+                  '（外接半径，内切约 0.35014m），footprint_padding=0.0，'
+                  '原 0.30+0.05 逐轴 padding 实际内切仅约 0.34275m；'
+                  '原始防撞不变', flush=True)
+        near_marking_enabled = (
+            dual and
+            os.environ.get('NAV2027_NEAR_MARKING') == '1' and
+            os.environ.get('NAV2027_BODY_DIAMETER_CM') == '60')
+        if near_marking_enabled:
+            costmap_params.append(os.path.join(here, 'near_marking.yaml'))
+            if fine_grid:
+                selected_bt_xml = os.path.join(
+                    here, 'nav2_corridor_refresh_bt.xml')
+        # Keep the original raw observations for 2D and unfiltered diagnostics.
+        scan_remaps = [] if dual or compare else [('/scan_marking', '/scan')]
+        if compare:
+            costmap_params.append(os.path.join(here, 'diagnostic_scan.yaml'))
+        planner_params = list(costmap_params)
+        if near_marking_enabled and fine_grid:
+            planner_params.append({'GridBased.tolerance': 0.0})
+
+        # NAV2027_CONTROL_TRIAL=1 applies the optional straight-cruise trial
+        # only to controller_server; trial_output low-speed mode stays untouched.
+        control_trial = (
+            os.environ.get('NAV2027_CONTROL_TRIAL') == '1' and not trial)
+        controller_params = list(costmap_params)
+        if control_trial:
+            controller_params.append({
+                'FollowPath.straight_cruise_speed': 0.80,
+                'FollowPath.approach_velocity_scaling_dist': 0.55,
+                'FollowPath.steering_response_s': 0.30,
+            })
+
+        if gain_fix:
+            controller_params.append(gain_file)
+            planner_params.append(gain_file)
 
         nodes: list = [
             Node(
@@ -33,8 +118,8 @@ def generate_launch_description():
                 executable='controller_server',
                 name='controller_server',
                 output='screen',
-                parameters=[params_file],
-                remappings=[('cmd_vel', 'cmd_vel_nav')],
+                parameters=controller_params,
+                remappings=scan_remaps + [('cmd_vel', 'cmd_vel_nav')],
             ),
             Node(
                 package='nav2_smoother',
@@ -48,7 +133,8 @@ def generate_launch_description():
                 executable='planner_server',
                 name='planner_server',
                 output='screen',
-                parameters=[params_file],
+                parameters=planner_params,
+                remappings=scan_remaps,
             ),
             Node(
                 package='nav2_behaviors',
@@ -66,7 +152,7 @@ def generate_launch_description():
                 parameters=[
                     params_file,
                     {'use_sim_time': False,
-                     'default_nav_to_pose_bt_xml': bt_xml,
+                     'default_nav_to_pose_bt_xml': selected_bt_xml,
                      'default_nav_through_poses_bt_xml': os.path.join(here, 'nav2_corridor_through_bt.xml')},
                 ],
             ),
@@ -85,6 +171,7 @@ def generate_launch_description():
                     '-p', 'input_topic:=cmd_vel_nav',
                     '-p', 'output_topic:=cmd_vel_spin',
                     '-p', 'spin_wz:=0.0',
+                    '-p', 'phase_lead_s:=0.013',
                 ],
                 output='screen',
             ),
@@ -93,7 +180,7 @@ def generate_launch_description():
                 executable='velocity_smoother',
                 name='velocity_smoother',
                 output='screen',
-                parameters=[params_file],
+                parameters=smoother_params,
                 remappings=[
                     ('cmd_vel', 'cmd_vel_spin'),
                     # 只发布 cmd_vel_smoothed，最终 /cmd_vel 由 collision_monitor 输出。
@@ -104,6 +191,7 @@ def generate_launch_description():
                 package='nav2_collision_monitor',
                 executable='collision_monitor',
                 name='collision_monitor',
+                remappings=monitor_remaps,
                 output='screen',
                 parameters=[params_file],
             ),
@@ -128,6 +216,20 @@ def generate_launch_description():
                 }],
             ),
         ]
+
+        if dual or compare:
+            topic = '/scan_marking' if dual else '/nav_probe/scan'
+            nodes.insert(0, ExecuteProcess(
+                cmd=['python3', os.path.join(os.path.dirname(here), 'tools',
+                                             'compare_nav_scan.py'),
+                     '--ros-args', '-p', 'marking_topic:=' + topic],
+                output='screen'))
+
+        if fine_grid:
+            nodes.insert(0, ExecuteProcess(
+                cmd=['python3', os.path.join(os.path.dirname(here), 'tools',
+                                             'fine_static_map.py')],
+                output='screen'))
 
         if map_yaml:
             nodes.extend([
@@ -165,5 +267,9 @@ def generate_launch_description():
 
     return LaunchDescription([
         map_arg,
+        isolation_arg,
+        trial_arg,
+        scan_arg,
+        dual_arg,
         OpaqueFunction(function=launch_setup),
     ])

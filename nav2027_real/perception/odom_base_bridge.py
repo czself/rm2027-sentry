@@ -115,7 +115,7 @@ class OdomBaseBridge(Node):
             'publish_body_tf', True).value)
         self.max_output_rate = float(self.declare_parameter(
             'max_output_rate', 50.0).value)
-        if self.max_output_rate <= 0.0:
+        if not math.isfinite(self.max_output_rate) or self.max_output_rate <= 0.0:
             raise ValueError('max_output_rate must be positive')
         self.min_output_period = 1.0 / self.max_output_rate
 
@@ -125,7 +125,6 @@ class OdomBaseBridge(Node):
         self.t_base_sensor = (self.sensor_x, self.sensor_y, self.sensor_z)
 
         self.last = None  # (x, y, yaw, stamp_sec)
-        self._warned_no_stamp = False
 
         self.pub = self.create_publisher(Odometry, '/odometry', 20)
         self.tf_broadcaster = TransformBroadcaster(self)
@@ -144,20 +143,25 @@ class OdomBaseBridge(Node):
 
     def callback(self, msg):
         stamp = msg.header.stamp
-        if stamp.sec == 0 and stamp.nanosec == 0:
-            if not self._warned_no_stamp:
-                self.get_logger().warning(
-                    'LIO odometry has a zero stamp; using node clock')
-                self._warned_no_stamp = True
-            stamp = self.get_clock().now().to_msg()
-
+        if stamp.sec < 0 or not 0 <= stamp.nanosec < 1_000_000_000 or (
+                stamp.sec == 0 and stamp.nanosec == 0):
+            self.get_logger().warning('dropping invalid LIO stamp', throttle_duration_sec=2.0)
+            return
+        # Reject a clock jump before it can prevent subsequent valid updates.
+        stamp_ns = stamp.sec * 1_000_000_000 + stamp.nanosec
+        if stamp_ns > self.get_clock().now().nanoseconds + 100_000_000:
+            self.get_logger().warning('dropping future LIO stamp', throttle_duration_sec=2.0)
+            return
         now_s = self._stamp_seconds(stamp)
-        if (self.last is not None and
-                0.0 <= (now_s - self.last[3]) < self.min_output_period):
+        if self.last is not None and now_s - self.last[3] < self.min_output_period:
             return
 
         p = msg.pose.pose.position
         q = msg.pose.pose.orientation
+        if (not all(math.isfinite(v) for v in (p.x, p.y, p.z, q.x, q.y, q.z, q.w))
+                or abs(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w - 1.0) > 0.01):
+            self.get_logger().warning('dropping invalid LIO pose', throttle_duration_sec=2.0)
+            return
         q_w_body = _normalize_quat((q.x, q.y, q.z, q.w))
         p_w_body = (p.x, p.y, p.z)
 
@@ -255,7 +259,8 @@ def main():
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

@@ -12,7 +12,8 @@ Pipeline:
   /cloud_registered_body -> cloud_to_odom -> /cloud_registered_odom (odom)
   /cloud_registered_odom + prior 3D PCD -> small_gicp -> TF map->odom
   map_2d_from_3d.yaml -> map_server (costmap only; no AMCL)
-  /cloud_registered_body -> pointcloud_to_laserscan -> /scan
+  /cloud_registered_body -> cloud_to_odom -> /cloud_registered_body_scan
+      (base_link) -> pointcloud_to_laserscan -> /scan
 
 The launch only describes the graph; nothing is started unless the operator
 runs it explicitly. It never publishes /cmd_vel.
@@ -68,8 +69,8 @@ def generate_launch_description():
     scan_range_max = LaunchConfiguration('scan_range_max')
 
     env_actions = [
-        SetEnvironmentVariable('ROS_DOMAIN_ID', '0'),
-        SetEnvironmentVariable('ROS_LOCALHOST_ONLY', '1'),
+        SetEnvironmentVariable('ROS_DOMAIN_ID', os.environ.get('ROS_DOMAIN_ID', '0')),
+        SetEnvironmentVariable('ROS_LOCALHOST_ONLY', os.environ.get('ROS_LOCALHOST_ONLY', '1')),
         SetEnvironmentVariable(
             'AMENT_PREFIX_PATH',
             _path(GICP_INSTALL, LIVOX_DRIVER_PREFIX, POINT_LIO_PREFIX,
@@ -106,6 +107,10 @@ def generate_launch_description():
             'point_lio_cfg',
             default_value=os.path.join(PERCEPTION,
                                        'point_lio_mid360_real.yaml')),
+        DeclareLaunchArgument(
+            'publish_odometry_without_downsample', default_value='false',
+            choices=['true', 'false'],
+            description='false publishes odometry at the exact scan end stamp'),
         DeclareLaunchArgument('livox_config', default_value=DEFAULT_LIVOX_JSON),
         DeclareLaunchArgument(
             'sensor_roll', default_value='3.141592653589793',
@@ -150,7 +155,13 @@ def generate_launch_description():
         executable='pointlio_mapping',
         name='pointlio_mapping',
         output='screen',
-        parameters=[point_lio_cfg],
+        # A rate-limited per-point stream can miss the end of a scan.
+        # In 3D mode prefer one matching transform per cloud, as in mapping.
+        parameters=[point_lio_cfg, {
+            'odometry.publish_odometry_without_downsample': ParameterValue(
+                LaunchConfiguration('publish_odometry_without_downsample'),
+                value_type=bool),
+        }],
         remappings=[('/tf', 'tf'), ('/tf_static', 'tf_static')],
     )
 
@@ -187,50 +198,79 @@ def generate_launch_description():
         output='screen',
     )
 
+    raw_cmd = [
+        'python3',
+        os.path.join(PERCEPTION, 'cloud_to_odom.py'),
+        '--ros-args', '-r', '__node:=raw_scan_cloud',
+        '-p', 'input_topic:=/cloud_registered_body',
+        '-p', 'output_topic:=/raw_scan_unused_odom',
+        '-p', 'odom_frame:=odom',
+        '-p', 'body_frame:=body',
+        '-p', 'base_frame:=base_link',
+        '-p', 'scan_output_topic:=/cloud_raw_scan',
+        '-p', 'footprint_half_x:=0.30',
+        '-p', 'footprint_half_y:=0.30',
+        '-p', 'footprint_margin:=0.02',
+        '-p', 'min_radius:=0.32',
+        '-p', 'max_radius:=15.0',
+    ]
+    cloud_to_odom_cmd = [
+        'python3',
+        os.path.join(PERCEPTION, 'cloud_to_odom.py'),
+        '--ros-args',
+        '-p', 'input_topic:=/cloud_registered_body',
+        '-p', 'output_topic:=/cloud_registered_odom',
+        '-p', 'odom_frame:=odom',
+        '-p', 'body_frame:=body',
+        '-p', 'base_frame:=base_link',
+        '-p', 'scan_output_topic:=/cloud_registered_body_scan',
+        '-p', 'footprint_half_x:=0.33',
+        '-p', 'footprint_half_y:=0.33',
+        '-p', 'footprint_margin:=0.02',
+        '-p', 'min_radius:=0.35',
+        '-p', 'max_radius:=15.0',
+    ]
+    if (os.environ.get('NAV2027_NEAR_MARKING') == '1' and
+            os.environ.get('NAV2027_BODY_DIAMETER_CM') == '60'):
+        cloud_to_odom_cmd.extend([
+            '-p', 'near_output_topic:=/cloud_marking_near',
+            '-p', ['near_min_height:=', scan_min_height],
+            '-p', ['near_max_height:=', scan_max_height],
+        ])
     cloud_to_odom = ExecuteProcess(
-        cmd=[
-            'python3',
-            os.path.join(PERCEPTION, 'cloud_to_odom.py'),
-            '--ros-args',
-            '-p', 'input_topic:=/cloud_registered_body',
-            '-p', 'output_topic:=/cloud_registered_odom',
-            '-p', 'odom_frame:=odom',
-            '-p', 'body_frame:=body',
-            '-p', 'base_frame:=base_link',
-            '-p', 'scan_output_topic:=/cloud_registered_body_scan',
-            '-p', 'footprint_half_x:=0.36',
-            '-p', 'footprint_half_y:=0.36',
-            '-p', 'footprint_margin:=0.02',
-            '-p', 'min_radius:=0.38',
-            '-p', 'max_radius:=15.0',
-        ],
+        cmd=cloud_to_odom_cmd,
         output='screen',
     )
 
-    scan = Node(
-        package='pointcloud_to_laserscan',
-        executable='pointcloud_to_laserscan_node',
-        name='pointcloud_to_laserscan',
-        output='screen',
-        remappings=[
-            ('cloud_in', 'cloud_registered_body_scan'),
-            ('scan', '/scan'),
-        ],
-        parameters=[{
-            # The filtered scan cloud is already expressed in base_link.
-            'target_frame': '',
-            'min_height': ParameterValue(scan_min_height, value_type=float),
-            'max_height': ParameterValue(scan_max_height, value_type=float),
-            'angle_min': -3.1415926,
-            'angle_max': 3.1415926,
-            'angle_increment': 0.008726646,
-            'scan_time': 0.1,
-            'range_min': 0.38,
-            'range_max': ParameterValue(scan_range_max, value_type=float),
-            'use_inf': True,
-            'use_sim_time': False,
-        }],
-    )
+    # Keep the collision monitor and clearing on the original scan geometry.
+    def make_scan(node_name, cloud_topic, scan_topic, minimum):
+        return Node(
+            package='pointcloud_to_laserscan',
+            executable='pointcloud_to_laserscan_node',
+            name=node_name,
+            output='screen',
+            remappings=[
+                ('cloud_in', cloud_topic),
+                ('scan', scan_topic),
+            ],
+            parameters=[{
+                # The filtered scan cloud is already expressed in base_link.
+                'target_frame': '',
+                'min_height': ParameterValue(scan_min_height, value_type=float),
+                'max_height': ParameterValue(scan_max_height, value_type=float),
+                'angle_min': -3.1415926,
+                'angle_max': 3.1415926,
+                'angle_increment': 0.008726646,
+                'scan_time': 0.1,
+                'range_min': minimum,
+                'range_max': ParameterValue(scan_range_max, value_type=float),
+                'use_inf': True,
+                'use_sim_time': False,
+            }],
+        )
+
+    scan = make_scan('pointcloud_to_laserscan', 'cloud_registered_body_scan', '/scan_marking_input', 0.35)
+    raw_scan = make_scan('raw_pointcloud_to_laserscan', 'cloud_raw_scan', '/scan', 0.32)
 
     map_server = Node(
         package='nav2_map_server',
@@ -300,6 +340,8 @@ def generate_launch_description():
     ld.add_action(static_tf)
     ld.add_action(bridge)
     ld.add_action(cloud_to_odom)
+    ld.add_action(ExecuteProcess(cmd=raw_cmd, output='screen'))
+    ld.add_action(raw_scan)
     ld.add_action(scan)
     ld.add_action(map_server)
     ld.add_action(gicp)

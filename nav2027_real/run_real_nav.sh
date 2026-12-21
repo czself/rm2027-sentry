@@ -57,11 +57,38 @@ export PYTHONNOUSERSITE=1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 source "$LIVOX_WS/install/setup.bash"
 source "$VISION_WS/install/setup.bash"
 
+# Optional navigation-local build with private SDK logging symbols. The
+# system SDK and processes outside this launcher are left untouched.
+LIVOX_PRIVATE="$HERE/install/livox_private/lib"
+if [[ -f "$LIVOX_PRIVATE/liblivox_lidar_sdk_shared.so" ]]; then
+    export LD_LIBRARY_PATH="$LIVOX_PRIVATE:$LD_LIBRARY_PATH"
+fi
+
 # 3D 重定位工作区（可选）：small_gicp_relocalization。
 if [[ -f "$GICP_INSTALL/local_setup.bash" ]]; then
     source "$GICP_INSTALL/local_setup.bash"
     export AMENT_PREFIX_PATH="$GICP_INSTALL:$AMENT_PREFIX_PATH"
     export LD_LIBRARY_PATH="$GICP_INSTALL/small_gicp_relocalization/lib:$GICP_INSTALL/lib:$LD_LIBRARY_PATH"
+fi
+
+# 可选控制器试验副本（colcon --merge-install）；默认不启用。
+if [[ "${NAV2027_CONTROL_TRIAL:-0}" == "1" ]]; then
+    CONTROL_TRIAL_INSTALL="$HERE/controller_ws/install"
+    CONTROL_TRIAL_LIB="$CONTROL_TRIAL_INSTALL/lib/libpb_omni_pid_pursuit_controller.so"
+    if [[ ! -f "$CONTROL_TRIAL_LIB" ]]; then
+        echo "ERROR: NAV2027_CONTROL_TRIAL=1 missing library: $CONTROL_TRIAL_LIB" >&2
+        exit 1
+    fi
+    export AMENT_PREFIX_PATH="$CONTROL_TRIAL_INSTALL${AMENT_PREFIX_PATH:+:$AMENT_PREFIX_PATH}"
+    export LD_LIBRARY_PATH="$CONTROL_TRIAL_INSTALL/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    if ! CONTROL_TRIAL_LDD=$(ldd "$CONTROL_TRIAL_LIB" 2>&1); then
+        echo "ERROR: NAV2027_CONTROL_TRIAL=1 ldd failed: $CONTROL_TRIAL_LIB" >&2
+        exit 1
+    fi
+    if grep -q 'not found' <<<"$CONTROL_TRIAL_LDD"; then
+        echo "ERROR: NAV2027_CONTROL_TRIAL=1 missing dependency: $CONTROL_TRIAL_LIB" >&2
+        exit 1
+    fi
 fi
 
 usage() {
@@ -76,22 +103,31 @@ usage() {
   nav [map] [参数...]   同 loc，并打印单点导航目标示例
   loc3d [pcd] [map] [参数...]
                         启动 3D 定位（Point-LIO + small_gicp）+ Nav2
+  diag3d [pcd] [map] [参数...]
+                        同 loc3d，最终速度仅发到 /nav_diagnostic/cmd_vel
+  diagscan3d [pcd] [map] [参数...]
+                        隔离验证近场回波，原始 /scan 继续供碰撞监控使用
+  trial3d [pcd] [map] [参数...]
+                        低速隔离测试，平移合速度低于 0.15 m/s，仅发到 /nav_trial/cmd_vel
   nav3d [pcd] [map] [参数...]
                         同 loc3d，并打印单点导航目标示例
   mapping3d             一键开始 3D 扫图（rosbag + cloud_capture + Point-LIO）
   stop-mapping3d        结束扫图，自动生成 map_3d_clean.pcd + 射线 2D 图并打印质量报告
   stop                  停止本栈的定位/建图/Nav2/collision_monitor 进程
                         （不碰 auto_aim.service、rviz2、map_to_cloud）
+  decision [参数...]    RMUL 2027 决策，默认影子模式，--help 查看裁判输入和执行选项
   bench <args...>       调用 tools/bench_nav_test.py（C 板 NAV 台架工具）
   help                  显示本帮助
 
 感知参数示例: sensor_z:=<雷达离地高度> sensor_yaw:=<雷达前向偏角>
+3D 定位默认使用帧尾里程计。publish_odometry_without_downsample:=true 可切回高频输出。
 若 perception 已经在运行（/scan、/odometry 已存在），loc/nav 只启动 Nav2。
 
 环境:
   ROS_DOMAIN_ID=${ROS_DOMAIN_ID}  ROS_LOCALHOST_ONLY=${ROS_LOCALHOST_ONLY}
   NAV2027_NATIVE=$NATIVE
   overlay=$OVERLAY
+  NAV2027_SPAWN_PRESET=arena_spawn 可限制在已知出生区搜索，默认全场搜索
 EOF
 }
 
@@ -105,6 +141,17 @@ run_check() {
     echo "  native=$NATIVE"
     echo "  overlay=$OVERLAY"
     echo "  workspace=$WORKSPACE"
+
+    if [[ -f "$LIVOX_PRIVATE/liblivox_lidar_sdk_shared.so" ]]; then
+        local driver_lib="$LIVOX_WS/install/livox_ros_driver2/lib/liblivox_ros_driver2.so"
+        local driver_deps
+        driver_deps=$(ldd -r "$driver_lib" 2>&1) || fail "Livox driver link check failed"
+        if [[ "$driver_deps" != *"$LIVOX_PRIVATE/liblivox_lidar_sdk_shared.so"* ||
+              "$driver_deps" == *"not found"* || "$driver_deps" == *"undefined symbol"* ]]; then
+            fail "Livox private SDK missing or incompatible with $driver_lib"
+        fi
+        echo "[check] Livox private SDK OK ($LIVOX_PRIVATE)"
+    fi
 
     python3 -c 'import rclpy, yaml, nav2_common; print("[check] Python imports OK")'
 
@@ -132,23 +179,10 @@ run_check() {
     python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$HERE/tools/nav_move.py"
     echo "[check] YAML/XML/Python syntax OK"
 
-    grep -q 'enable_rotation: false' "$PARAMS" || fail "enable_rotation must be false"
-    grep -q 'use_rotate_to_heading: false' "$PARAMS" || fail "use_rotate_to_heading must be false"
-    grep -q 'v_linear_max: 1.00' "$PARAMS" || fail "v_linear_max must be 1.00"
-    grep -q 'v_linear_min: -1.00' "$PARAMS" || fail "v_linear_min must be -1.00"
-    grep -q 'min_approach_linear_velocity: 0.06' "$PARAMS" || fail "min_approach_linear_velocity must be 0.06"
-    grep -q 'approach_velocity_scaling_dist: 0.75' "$PARAMS" || fail "approach_velocity_scaling_dist must be 0.75"
-    grep -q 'xy_goal_tolerance: 0.020' "$PARAMS" || fail "xy_goal_tolerance must be 0.020"
-    grep -q 'yaw_goal_tolerance: 6.28' "$PARAMS" || fail "yaw_goal_tolerance must be 6.28"
-    grep -q 'topic: /scan' "$PARAMS" || fail "costmaps must read /scan"
-    grep -q 'cmd_vel_in_topic: cmd_vel_smoothed' "$PARAMS" || fail "collision_monitor input must be cmd_vel_smoothed"
-    grep -q 'cmd_vel_out_topic: /cmd_vel' "$PARAMS" || fail "collision_monitor output must be /cmd_vel"
-    grep -q 'PolygonStop' "$PARAMS" || fail "collision_monitor must define PolygonStop"
-    grep -q 'PolygonSlowdown' "$PARAMS" || fail "collision_monitor must define PolygonSlowdown"
     grep -q "('cmd_vel_smoothed', 'cmd_vel_smoothed')" "$LAUNCH" || fail "velocity_smoother must publish cmd_vel_smoothed"
     grep -q "package='nav2_collision_monitor'" "$LAUNCH" || fail "launch must start collision_monitor"
     grep -q "'collision_monitor'" "$LAUNCH" || fail "collision_monitor must be in lifecycle node_names"
-    echo "[check] required corridor parameters present"
+    pose_python -c 'import cv2, numpy, scipy, rclpy, sensor_msgs_py.point_cloud2'
 
     python3 - "$PARAMS" "$OVERLAY/lib" "$BT_XML" "$THROUGH_BT" <<'PY'
 import os
@@ -157,6 +191,42 @@ import xml.etree.ElementTree as ET
 import yaml
 
 params = yaml.safe_load(open(sys.argv[1]))
+def require(test, label):
+    if not test:
+        raise SystemExit("[check] invalid setting: " + label)
+
+controller = params["controller_server"]["ros__parameters"]
+follow = controller["FollowPath"]
+goal = controller["general_goal_checker"]
+for name in ("enable_rotation", "use_rotate_to_heading"):
+    require(follow[name] is False, name)
+require(follow["collision_check_enabled"] is True, "collision_check_enabled")
+require(0 < follow["min_approach_linear_velocity"] <= follow["v_linear_max"],
+        "min_approach_linear_velocity")
+require(0 < goal["xy_goal_tolerance"] < follow["approach_velocity_scaling_dist"] < float("inf"),
+        "xy_goal_tolerance must be smaller than approach_velocity_scaling_dist")
+require(goal["yaw_goal_tolerance"] == 6.28, "yaw_goal_tolerance")
+for name in ("local_costmap", "global_costmap"):
+    costmap = params[name][name]["ros__parameters"]
+    layer = costmap["obstacle_layer"]
+    require("obstacle_layer" in costmap["plugins"] and layer["enabled"] is True
+            and layer["observation_sources"].split() == ["scan", "marks"]
+            and layer["scan"]["topic"] == "/scan" and layer["scan"]["marking"] is False
+            and layer["scan"]["clearing"] is True and layer["marks"]["clearing"] is False
+            and layer["marks"]["topic"] == "/scan_marking" and layer["marks"]["marking"] is True
+            and 0 < layer["marks"]["expected_update_rate"] <= 0.5,
+            name + " obstacle_layer raw clearing and separate marking")
+cm = params["collision_monitor"]["ros__parameters"]
+require(cm["cmd_vel_in_topic"] == "cmd_vel_smoothed" and cm["cmd_vel_out_topic"] == "/cmd_vel",
+        "collision_monitor velocity path")
+require("scan" in cm["observation_sources"] and cm["scan"]["enabled"] is True
+        and cm["scan"]["topic"] == "/scan", "collision_monitor /scan")
+for name, action in (("PolygonStop", "stop"), ("PolygonSlowdown", "slowdown")):
+    require(name in cm["polygons"] and cm[name]["enabled"] is True
+            and cm[name]["action_type"] == action, name)
+print("[check] approach=%.3f m/s scaling=%.3f m xy_goal_tolerance=%.3f m" %
+      (follow["min_approach_linear_velocity"], follow["approach_velocity_scaling_dist"],
+       goal["xy_goal_tolerance"]))
 names = params["bt_navigator"]["ros__parameters"]["plugin_lib_names"]
 missing = [
     name for name in names
@@ -198,14 +268,18 @@ PY
     local f
     for f in "$PERCEPTION_LOCALIZATION" "$PERCEPTION_LOCALIZATION_3D" \
              "$PERCEPTION_MAPPING" "$CLOUD_TO_ODOM" "$BENCH_PY" \
-             "$HERE/tools/nav_move.py" "$HERE/tools/prepare_3d_map.py" \
-             "$HERE/tools/wait_for_gicp.py" \
+             "$HERE/tools/nav_move.py" "$HERE/tools/inspect_short_route.py" \
+             "$HERE/tools/compare_nav_scan.py" \
+             "$HERE/tools/prepare_3d_map.py" \
+             "$HERE/tools/wait_for_gicp.py" "$HERE/tools/auto_init_pose_3d.py" \
+             "$HERE/tools/pose_match_3d.py" \
              "$HERE/tools/relocalize_corridor.py" "$HERE/tools/patch_3d_map.py" \
-             "$M3D_START" "$M3D_STOP" "$M3D_CLOUD" \
+             "$M3D_START" "$M3D_STOP" "$M3D_CLOUD" "$HERE/mapping3d_tools/capture_session.py" \
              "$HERE/mapping3d_tools/coverage_view.py"; do
         [[ -f "$f" ]] || fail "missing integration entry point: $f"
         python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$f"
     done
+    python3 -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' "$NAV2_DIR/diagnostic_scan.yaml"
     echo "[check] perception/tools/mapping3d entry points present (2D + 3D)"
 
     # 3D relocalization static assets.
@@ -440,25 +514,43 @@ EOF
 }
 
 
-wait_for_nav3d_inputs() {
-    local mode=$1 timeout_s=${2:-45}
-    local i topics
-    for i in $(seq 1 "$timeout_s"); do
-        topics=$(timeout 2 ros2 topic list --no-daemon 2>/dev/null || true)
-        if grep -qx '/scan' <<<"$topics" && grep -qx '/map' <<<"$topics"; then
-            echo "[$mode] /scan 与 /map 已就绪（${i}s）"
-            return 0
-        fi
-        sleep 1
+# Use the system NumPy paired with Ubuntu's OpenCV for the initializer only.
+# Keep ROS overlays and the controller's normal dependency environment intact.
+pose_python() {
+    PYTHONPATH="${PYTHONPATH//"$NATIVE/deps/python:"/}" timeout -k 3 50 python3 "$@"
+}
+
+stop_launch_group() {
+    local pid=$1 i
+    [[ "$pid" =~ ^[1-9][0-9]+$ ]] || return 0
+    # Only the process group created by our own setsid launch.
+    kill -INT "$pid" 2>/dev/null || true
+    for i in {1..50}; do
+        kill -0 -- "-$pid" 2>/dev/null || break
+        sleep 0.1
     done
-    fail "[$mode] ${timeout_s}s 内 /scan 与 /map 未同时就绪；Nav2 未启动"
+    if kill -0 -- "-$pid" 2>/dev/null; then
+        kill -TERM -- "-$pid" 2>/dev/null || true
+        for i in {1..30}; do
+            kill -0 -- "-$pid" 2>/dev/null || break
+            sleep 0.1
+        done
+        kill -KILL -- "-$pid" 2>/dev/null || true
+    fi
+    wait "$pid" 2>/dev/null || true
+}
+
+cleanup_nav3d() {
+    trap - EXIT INT TERM
+    stop_launch_group "$nav2_pid"
+    stop_launch_group "$perception_pid"
 }
 
 wait_for_gicp() {
     local mode=$1 timeout_s=${2:-90}
     local waiter="$HERE/tools/wait_for_gicp.py"
     [[ -f "$waiter" ]] || fail "[$mode] missing GICP readiness checker: $waiter"
-    if ! timeout "$timeout_s" python3 "$waiter" --label "$mode" \
+    if ! timeout -k 3 "$((timeout_s + 5))" python3 "$waiter" --label "$mode" \
         --timeout "$timeout_s" --consecutive 5 --require-nav-inputs; then
         fail "[$mode] GICP or fresh /scan, /odometry, /map, map->base_link readiness failed; Nav2 未启动"
     fi
@@ -466,11 +558,8 @@ wait_for_gicp() {
 
 run_nav_3d() {
     local mode=$1
-    shift || true
-
-    # loc3d [pcd] [map] [感知参数...]
-    local pcd="$MAP3D_PCD"
-    local map_yaml="$MAP3D_YAML"
+    shift
+    local pcd="$MAP3D_PCD" map_yaml="$MAP3D_YAML"
     if [[ $# -gt 0 && "$1" != *":="* ]]; then
         pcd=$1
         shift
@@ -479,31 +568,45 @@ run_nav_3d() {
             shift
         fi
     fi
-    [[ -f "$pcd" ]] || fail "找不到 3D 先验点云: $pcd"
-    [[ -f "$map_yaml" ]] || fail "找不到 2D 地图: $map_yaml"
-    pcd=$(cd "$(dirname "$pcd")" && printf '%s/%s\n' "$PWD" "$(basename "$pcd")")
-    map_yaml=$(cd "$(dirname "$map_yaml")" && printf '%s/%s\n' "$PWD" "$(basename "$map_yaml")")
 
-    local has_map=0 has_pcd=0 has_z=0 has_yaw=0 a
+    local has_z=0 has_yaw=0 a
+    local -a perception_args=() nav_args=() seed_args=()
     for a in "$@"; do
-        [[ "$a" == map:=* ]] && has_map=1
-        [[ "$a" == prior_pcd:=* ]] && has_pcd=1
-        [[ "$a" == sensor_z:=* ]] && has_z=1
-        [[ "$a" == sensor_yaw:=* ]] && has_yaw=1
+        case "$a" in
+            prior_pcd:=*) pcd=${a#prior_pcd:=} ;;
+            map:=*) map_yaml=${a#map:=} ;;
+            sensor_z:=*) has_z=1; perception_args+=("$a") ;;
+            sensor_yaw:=*) has_yaw=1; perception_args+=("$a") ;;
+            *) perception_args+=("$a") ;;
+        esac
     done
-
-    local perception_args=()
-    [[ $has_pcd -eq 0 ]] && perception_args+=("prior_pcd:=$pcd")
-    [[ $has_map -eq 0 ]] && perception_args+=("map:=$map_yaml")
+    [[ -s "$pcd" ]] || fail "找不到 3D 先验点云: $pcd"
+    [[ -s "$map_yaml" ]] || fail "找不到 2D 地图: $map_yaml"
+    pcd=$(realpath "$pcd")
+    map_yaml=$(realpath "$map_yaml")
+    perception_args+=("prior_pcd:=$pcd" "map:=$map_yaml")
     [[ $has_z -eq 0 ]] && perception_args+=("sensor_z:=0.53")
     [[ $has_yaw -eq 0 ]] && perception_args+=("sensor_yaw:=-1.5019")
-    perception_args+=("$@")
-
+    if [[ -n "$NAV2027_SPAWN_PRESET" ]]; then
+        seed_args+=(--preset "$NAV2027_SPAWN_PRESET")
+    fi
+    if [[ "$mode" == diag3d || "$mode" == diagscan3d ]]; then
+        nav_args+=(isolate_output:=true)
+        if [[ "$mode" == diagscan3d ]]; then
+            nav_args+=(compare_scan:=true)
+        fi
+        echo "[$mode] 仅诊断，最终速度输出到 /nav_diagnostic/cmd_vel"
+    elif [[ "$mode" == trial3d ]]; then
+        nav_args+=(trial_output:=true)
+        echo "[$mode] 低速隔离，最终速度仅输出到 /nav_trial/cmd_vel"
+    else
+        nav_args+=(dual_scan:=true)
+        echo "[$mode] 防撞和清空用 /scan，障碍标记用 /scan_marking；不自动发送目标"
+    fi
     echo "[$mode] 3D 先验点云: $pcd"
     echo "[$mode] 2D 代价地图: $map_yaml（map_server 仅用于代价地图，无 AMCL）"
     echo "[$mode] TF map->odom 由 small_gicp_relocalization 发布"
-    echo "[$mode] 需要 TF map->odom->base_link->front_mid360、/odometry、/scan、/map"
-    echo "[$mode] 输出 /cmd_vel；不会自动发送导航目标"
+
     if [[ "$mode" == "nav3d" ]]; then
         cat <<'EOF'
 [nav3d] 单点目标示例（确认安全后手动执行）:
@@ -512,34 +615,46 @@ run_nav_3d() {
 EOF
     fi
 
-    # 3D perception 已在运行时不要重复启动 lidar/Point-LIO/small_gicp。
+    # Avoid duplicate controllers and never overwrite an external pose.
     local topics
-    topics=$(timeout 3 ros2 topic list --no-daemon 2>/dev/null || true)
-    if grep -qx '/cloud_registered_odom' <<<"$topics"; then
-        echo "[$mode] 检测到 /cloud_registered_odom：3D perception 已在运行"
-        wait_for_nav3d_inputs "$mode" 45
-        wait_for_gicp "$mode" 90
-        exec ros2 launch "$LAUNCH"
+    topics=$(timeout 6 ros2 topic list --no-daemon --spin-time 1) ||
+        fail "[$mode] 无法检查 ROS 话题，不重复启动"
+    if grep -Eq '^/(cmd_vel_nav|cmd_vel_smoothed|nav_diagnostic/cmd_vel|nav_trial/cmd_vel)$' <<<"$topics"; then
+        fail "[$mode] 已有 Nav2 速度链路，请先检查运行中的导航"
     fi
+    if grep -qx '/cloud_registered_odom' <<<"$topics"; then
+        echo "[$mode] 复用已运行的 3D 定位，不替换地图或初始位姿"
+        wait_for_gicp "$mode" 90
+        exec ros2 launch "$LAUNCH" "${nav_args[@]}"
+    fi
+    if grep -Eq '^/(aft_mapped_to_init|cloud_registered_body)$' <<<"$topics"; then
+        fail "[$mode] 已有 Point-LIO 或正在建图，不启动第二套感知"
+    fi
+    [[ -f "$PERCEPTION_LOCALIZATION_3D" && -f "$CLOUD_TO_ODOM" ]] ||
+        fail "[$mode] missing 3D localization entry point"
 
-    [[ -f "$PERCEPTION_LOCALIZATION_3D" ]] || \
-        fail "missing 3D localization launch: $PERCEPTION_LOCALIZATION_3D"
-    [[ -f "$CLOUD_TO_ODOM" ]] || \
-        fail "missing cloud_to_odom.py: $CLOUD_TO_ODOM"
-
-    echo "[$mode] 启动 3D 定位: $PERCEPTION_LOCALIZATION_3D ${perception_args[*]}"
-    ros2 launch "$PERCEPTION_LOCALIZATION_3D" "${perception_args[@]}" &
-    local perception_pid=$!
-    cleanup_perception() {
-        kill -INT "$perception_pid" 2>/dev/null || true
-        wait "$perception_pid" 2>/dev/null || true
-    }
-    trap cleanup_perception EXIT INT TERM
-
-    wait_for_nav3d_inputs "$mode" 45
+    nav2_pid=
+    perception_pid=
+    trap cleanup_nav3d EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    # Background jobs inherit ignored INT/QUIT in a non-interactive shell.
+    setsid env --default-signal=INT --default-signal=QUIT \
+        ros2 launch "$PERCEPTION_LOCALIZATION_3D" "${perception_args[@]}" &
+    perception_pid=$!
+    # Initializer waits for actual fresh data including odometry, not topic names.
+    if ! pose_python "$HERE/tools/auto_init_pose_3d.py" --pcd "$pcd" \
+            --collect-sec 30 "${seed_args[@]}"; then
+        fail "[$mode] 找不到可信的 3D 初始位姿，Nav2 未启动"
+    fi
     wait_for_gicp "$mode" 90
-
-    ros2 launch "$LAUNCH"
+    kill -0 "$perception_pid" || fail "[$mode] 3D 定位已退出"
+    setsid env --default-signal=INT --default-signal=QUIT \
+        ros2 launch "$LAUNCH" "${nav_args[@]}" &
+    nav2_pid=$!
+    # Never leave Nav2 running on its own if localization exits first.
+    wait -n "$perception_pid" "$nav2_pid"
+    cleanup_nav3d
 }
 
 run_stop() {
@@ -657,10 +772,11 @@ case "$cmd" in
     mapping) run_mapping "$@" ;;
     save-map) save_map "$@" ;;
     loc|nav) run_nav "$cmd" "$@" ;;
-    loc3d|nav3d) run_nav_3d "$cmd" "$@" ;;
+    loc3d|nav3d|diag3d|diagscan3d|trial3d) run_nav_3d "$cmd" "$@" ;;
     mapping3d) run_mapping3d "$@" ;;
     stop-mapping3d) run_stop_mapping3d "$@" ;;
     stop) run_stop ;;
+    decision) cd "$HERE" && exec python3 -m sentry_decision "$@" ;;
     bench) run_bench "$@" ;;
     help|-h|--help) usage ;;
     *) usage; exit 2 ;;
