@@ -3,7 +3,7 @@
 # 契约（perception 提供）：
 #   TF: map -> odom -> base_link -> front_mid360
 #   topics: /odometry, /scan, /map
-# 输出：/cmd_vel（velocity_smoother -> cmd_vel_smoothed -> collision_monitor -> /cmd_vel）
+# 实车输出：velocity_smoother -> cmd_vel_smoothed -> cmd_vel_guarded -> collision_monitor -> /cmd_vel
 #
 # 全向底盘纯平移：enable_rotation=false，use_rotate_to_heading=false，
 # controller 的 angular.z 恒为 0，避免与云台 IMU Yaw 环对抗。
@@ -138,8 +138,7 @@ local_costmap:
       width: 5
       height: 5
       resolution: 0.05
-      # 车体含护栏碰撞盒 0.56 x 0.60；四边各加 2cm。
-      # 边转边导航圆形包络：CAD 弯铝防撞杠外接圆 ~0.36 m + 2 cm 余量。
+      # 默认保留大车包络。60 cm 车通过 footprint_60cm.yaml 使用 0.32 m，padding 为 0。
       robot_radius: 0.40
       plugins: ["obstacle_layer", "inflation_layer"]
       obstacle_layer:
@@ -189,7 +188,7 @@ global_costmap:
       global_frame: map
       robot_base_frame: base_link
       transform_tolerance: 0.8
-      # 边转边导航圆形包络：CAD 弯铝防撞杠外接圆 ~0.36 m + 2 cm 余量。
+      # 与局部代价地图使用同一车身配置，60 cm 车的规划半径为 0.32 m。
       robot_radius: 0.40
       resolution: 0.05
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
@@ -313,7 +312,7 @@ velocity_smoother:
 # nav2_collision_monitor/params/collision_monitor_params.yaml 及 polygon.hpp 对齐：
 #   - points 必须是扁平 [x1, y1, x2, y2, ...]（不是 [[x,y],...]）
 #   - 本版本只有 max_points（允许进入多边形而不触发的点数），没有 min_points
-# 链路：velocity_smoother -> cmd_vel_smoothed -> collision_monitor -> /cmd_vel
+# real_nav2.launch.py 将本节点的 cmd_vel_smoothed 输入重映射到 cmd_vel_guarded。
 collision_monitor:
   ros__parameters:
     use_sim_time: false
@@ -325,10 +324,10 @@ collision_monitor:
     source_timeout: 2.0
     base_shift_correction: true
     stop_pub_timeout: 2.0
-    polygons: ["PolygonStop", "PolygonSlowdown"]
+    polygons: ["PolygonStop", "PolygonSlowdownNear", "PolygonSlowdown"]
     PolygonStop:
       type: "polygon"
-      # 停车安全圈：车体 0.56 x 0.60 + 少量余量。
+      # 原始 /scan 的急停圈顶点半径固定为 0.36 m，独立于规划半径。
       points: [0.36, 0.0, 0.312, 0.18, 0.18, 0.312, 0.0, 0.36, -0.18, 0.312, -0.312, 0.18, -0.36, 0.0, -0.312, -0.18, -0.18, -0.312, -0.0, -0.36, 0.18, -0.312, 0.312, -0.18]
       action_type: "stop"
       # 最多允许 3 个噪点进入该圈而不触发停车。
@@ -336,12 +335,22 @@ collision_monitor:
       visualize: true
       polygon_pub_topic: "polygon_stop"
       enabled: true
-    PolygonSlowdown:
+    PolygonSlowdownNear:
       type: "polygon"
-      # 外圈减速区：进入后速度降为 50%。
-      points: [0.50, 0.0, 0.433, 0.25, 0.25, 0.433, 0.0, 0.50, -0.25, 0.433, -0.433, 0.25, -0.50, 0.0, -0.433, -0.25, -0.25, -0.433, -0.0, -0.50, 0.25, -0.433, 0.433, -0.25]
+      # base_link 椭圆，前后 0.46 m，左右 0.38 m。
+      points: [0.46, 0.0, 0.3984, 0.19, 0.23, 0.3291, 0.0, 0.38, -0.23, 0.3291, -0.3984, 0.19, -0.46, 0.0, -0.3984, -0.19, -0.23, -0.3291, 0.0, -0.38, 0.23, -0.3291, 0.3984, -0.19]
       action_type: "slowdown"
       slowdown_ratio: 0.50
+      max_points: 5
+      visualize: true
+      polygon_pub_topic: "polygon_slowdown_near"
+      enabled: true
+    PolygonSlowdown:
+      type: "polygon"
+      # 前后 0.50 m，左右 0.395 m。沿 base_link 的 x 轴居中时避开 83 cm 通道两侧。
+      points: [0.50, 0.0, 0.433, 0.1975, 0.25, 0.3421, 0.0, 0.395, -0.25, 0.3421, -0.433, 0.1975, -0.50, 0.0, -0.433, -0.1975, -0.25, -0.3421, 0.0, -0.395, 0.25, -0.3421, 0.433, -0.1975]
+      action_type: "slowdown"
+      slowdown_ratio: 0.60
       # 最多允许 4 个噪点进入该圈而不触发减速。
       max_points: 5
       visualize: true

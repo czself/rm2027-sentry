@@ -294,6 +294,11 @@ private:
   double approach_velocity_scaling_dist_;
   double straight_cruise_speed_{0.0};
   double steering_response_s_{0.0};
+  double cte_kp_{0.0};
+  double cte_max_vel_{0.0};
+  double cte_preview_s_{0.0};
+  // Command history in the local costmap frame, independent of base yaw.
+  double filtered_vx_{0.0}, filtered_vy_{0.0}, last_command_s_{0.0};
   double curvature_min_;
   double curvature_max_;
   double reduction_ratio_at_high_curvature_;

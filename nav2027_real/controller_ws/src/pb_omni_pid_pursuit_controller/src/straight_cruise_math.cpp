@@ -122,6 +122,62 @@ Point2D pointAtArcLength(
 
 }  // namespace
 
+double previewCorrection(
+  const std::vector<Point2D> & path, Point2D predicted, double pursuit_angle,
+  double speed, double cte_kp, double max_lateral_speed, double approach_distance)
+{
+  if (!(cte_kp > 0.0 && max_lateral_speed > 0.0 && speed > 0.15) ||
+    !std::isfinite(predicted.x) || !std::isfinite(predicted.y) ||
+    !std::isfinite(pursuit_angle) || !std::isfinite(speed))
+  {
+    return 0.0;
+  }
+  std::vector<double> arc;
+  double length = 0.0;
+  if (!buildArcTable(path, arc, length) || length <= 0.5 * approach_distance) {
+    return 0.0;
+  }
+
+  // Project onto nearby segments only, so a later branch of a hairpin cannot
+  // become the reference. Use a centred tangent to smooth grid-scale corners.
+  double best = std::numeric_limits<double>::infinity();
+  double s = 0.0;
+  for (size_t i = 1; i < path.size() && arc[i - 1] < 0.8; ++i) {
+    const auto & a = path[i - 1];
+    const double ds = arc[i] - arc[i - 1];
+    if (ds <= kArcEpsilon) {
+      continue;
+    }
+    const double tx = (path[i].x - a.x) / ds;
+    const double ty = (path[i].y - a.y) / ds;
+    const double x = predicted.x - a.x;
+    const double y = predicted.y - a.y;
+    const double along = std::clamp(x * tx + y * ty, 0.0, std::min(ds, 0.8 - arc[i - 1]));
+    const double d = std::hypot(x - along * tx, y - along * ty);
+    if (d < best) {
+      best = d;
+      s = arc[i - 1] + along;
+    }
+  }
+  const auto a = pointAtArcLength(path, arc, length, s - 0.15);
+  const auto b = pointAtArcLength(path, arc, length, s + 0.15);
+  const auto target = pointAtArcLength(path, arc, length, s);
+  const double len = std::hypot(b.x - a.x, b.y - a.y);
+  if (!std::isfinite(best) || len < 0.03) {
+    return 0.0;
+  }
+  const double tx = (b.x - a.x) / len;
+  const double ty = (b.y - a.y) / len;
+  const double error = tx * (target.y - predicted.y) - ty * (target.x - predicted.x);
+  const double lateral = std::clamp(cte_kp * error, -max_lateral_speed, max_lateral_speed);
+  const double desired = std::atan2(ty, tx) + std::atan2(lateral, speed);
+  const double delta = std::remainder(desired - pursuit_angle, 2.0 * kPi);
+  const double limit = std::min(0.40, std::asin(std::min(1.0, max_lateral_speed / speed)));
+  const double fade = clampUnit((speed - 0.15) / 0.22) *
+    clampUnit((length - 0.5 * approach_distance) / std::max(0.01, 0.5 * approach_distance));
+  return fade * std::clamp(delta, -limit, limit);
+}
+
 double computePathLength(const std::vector<Point2D> & path)
 {
   std::vector<double> cumulative;

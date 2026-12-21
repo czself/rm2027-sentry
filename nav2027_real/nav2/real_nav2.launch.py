@@ -2,7 +2,7 @@
 
 只启动导航服务，不启动仿真、不启动感知、不发送目标。
 感知侧需提供：TF map->odom->base_link->front_mid360、/odometry、/scan、/map。
-速度链路：velocity_smoother -> cmd_vel_smoothed -> collision_monitor -> /cmd_vel。
+速度链路：velocity_smoother -> 混控失能保护 -> collision_monitor -> /cmd_vel。
 """
 
 import os
@@ -74,11 +74,7 @@ def generate_launch_description():
             costmap_params.append(os.path.join(here, 'fine_grid_1cm.yaml'))
         if os.environ.get('NAV2027_BODY_DIAMETER_CM') == '60':
             costmap_params.append(os.path.join(here, 'footprint_60cm.yaml'))
-            print('[real_nav2] NAV2027_BODY_DIAMETER_CM=60: 用户给定车身最大直径'
-                  ' 60cm，规划预留 5cm；Humble 默认 16 边形 robot_radius=0.357m'
-                  '（外接半径，内切约 0.35014m），footprint_padding=0.0，'
-                  '原 0.30+0.05 逐轴 padding 实际内切仅约 0.34275m；'
-                  '原始防撞不变', flush=True)
+            print('[real_nav2] 60 cm body profile: footprint_60cm.yaml', flush=True)
         near_marking_enabled = (
             dual and
             os.environ.get('NAV2027_NEAR_MARKING') == '1' and
@@ -90,6 +86,8 @@ def generate_launch_description():
                     here, 'nav2_corridor_refresh_bt.xml')
         # Keep the original raw observations for 2D and unfiltered diagnostics.
         scan_remaps = [] if dual or compare else [('/scan_marking', '/scan')]
+        split_global = dual and gain_fix
+        planner_remaps = [('/scan_marking', '/scan_marking_global')] if split_global else scan_remaps
         if compare:
             costmap_params.append(os.path.join(here, 'diagnostic_scan.yaml'))
         planner_params = list(costmap_params)
@@ -134,7 +132,7 @@ def generate_launch_description():
                 name='planner_server',
                 output='screen',
                 parameters=planner_params,
-                remappings=scan_remaps,
+                remappings=planner_remaps,
             ),
             Node(
                 package='nav2_behaviors',
@@ -171,7 +169,8 @@ def generate_launch_description():
                     '-p', 'input_topic:=cmd_vel_nav',
                     '-p', 'output_topic:=cmd_vel_spin',
                     '-p', 'spin_wz:=0.0',
-                    '-p', 'phase_lead_s:=0.013',
+                    # Total correction is -2.44 degrees at +3.4 rad/s.
+                    '-p', 'phase_lead_s:=0.0125' if gain_fix else 'phase_lead_s:=0.0',
                 ],
                 output='screen',
             ),
@@ -191,7 +190,7 @@ def generate_launch_description():
                 package='nav2_collision_monitor',
                 executable='collision_monitor',
                 name='collision_monitor',
-                remappings=monitor_remaps,
+                remappings=monitor_remaps + [('cmd_vel_smoothed', 'cmd_vel_guarded')],
                 output='screen',
                 parameters=[params_file],
             ),
@@ -222,7 +221,8 @@ def generate_launch_description():
             nodes.insert(0, ExecuteProcess(
                 cmd=['python3', os.path.join(os.path.dirname(here), 'tools',
                                              'compare_nav_scan.py'),
-                     '--ros-args', '-p', 'marking_topic:=' + topic],
+                     '--ros-args', '-p', 'marking_topic:=' + topic,
+                     '-p', 'split_global:=' + str(split_global).lower()],
                 output='screen'))
 
         if fine_grid:

@@ -71,10 +71,12 @@ if [[ -f "$GICP_INSTALL/local_setup.bash" ]]; then
     export LD_LIBRARY_PATH="$GICP_INSTALL/small_gicp_relocalization/lib:$GICP_INSTALL/lib:$LD_LIBRARY_PATH"
 fi
 
-# 可选控制器试验副本（colcon --merge-install）；默认不启用。
-if [[ "${NAV2027_CONTROL_TRIAL:-0}" == "1" ]]; then
-    CONTROL_TRIAL_INSTALL="$HERE/controller_ws/install"
-    CONTROL_TRIAL_LIB="$CONTROL_TRIAL_INSTALL/lib/libpb_omni_pid_pursuit_controller.so"
+# The gain profile uses the local controller for preview feedback. Only the
+# explicit CONTROL_TRIAL flag enables the older straight-cruise experiment.
+CONTROL_TRIAL_INSTALL="$HERE/controller_ws/install"
+CONTROL_TRIAL_LIB="$CONTROL_TRIAL_INSTALL/lib/libpb_omni_pid_pursuit_controller.so"
+if [[ "${NAV2027_CONTROL_TRIAL:-0}" == "1" ||
+      ( "${NAV2027_NAV_GAIN_FIX:-0}" == "1" && -f "$CONTROL_TRIAL_LIB" ) ]]; then
     if [[ ! -f "$CONTROL_TRIAL_LIB" ]]; then
         echo "ERROR: NAV2027_CONTROL_TRIAL=1 missing library: $CONTROL_TRIAL_LIB" >&2
         exit 1
@@ -89,6 +91,8 @@ if [[ "${NAV2027_CONTROL_TRIAL:-0}" == "1" ]]; then
         echo "ERROR: NAV2027_CONTROL_TRIAL=1 missing dependency: $CONTROL_TRIAL_LIB" >&2
         exit 1
     fi
+elif [[ "${NAV2027_NAV_GAIN_FIX:-0}" == "1" ]]; then
+    echo "WARNING: controller_ws not built, CTE preview unavailable" >&2
 fi
 
 usage() {

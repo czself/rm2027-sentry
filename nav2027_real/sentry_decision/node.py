@@ -15,6 +15,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool, String, UInt8MultiArray
+from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
 from .field import Vision
@@ -45,6 +46,9 @@ class DecisionNode(Node):
         else:
             self.create_timer(0.02, self.on_serial)
         self.nav = Navigator(self, action) if execute else None
+        self.interrupted = False
+        if self.nav:
+            self.create_service(Trigger, "~/rearm", self.rearm)
         self.tag = self.feedback = self.prev = None
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
@@ -98,16 +102,33 @@ class DecisionNode(Node):
         self.ref.feed(bytes(msg.data), time.monotonic())
 
     def on_nav(self, msg):
+        now = time.monotonic()
+        if not msg.data or (self.active and now - self.nav_stamp >= 0.2):
+            self.interrupt_goal(now)
         self.active = msg.data
-        self.nav_stamp = time.monotonic()
-        if not self.active and self.nav:
-            self.nav.cancel(self.nav_stamp)
+        self.nav_stamp = now
 
     def on_health(self, msg):
+        now = time.monotonic()
+        if not msg.data or (self.healthy and now - self.health_stamp >= 0.3):
+            self.interrupt_goal(now)
         self.healthy = msg.data
-        self.health_stamp = time.monotonic()
-        if not self.healthy and self.nav:
-            self.nav.cancel(self.health_stamp)
+        self.health_stamp = now
+
+    def interrupt_goal(self, now):
+        if self.nav and self.nav.busy:
+            self.interrupted = True
+            self.nav.cancel(now)
+
+    def rearm(self, request, response):
+        reason = self.sensor_fault(time.monotonic())
+        if self.nav.busy:
+            reason = "等待旧目标终态"
+        if not reason:
+            self.interrupted = False
+        response.success = not reason
+        response.message = reason or "允许重新决策"
+        return response
 
     def on_scan(self, msg):
         # The configured PolygonStop is convex and counter-clockwise in base_link.
@@ -169,16 +190,22 @@ class DecisionNode(Node):
         yaw = math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
         return (trans.translation.x, trans.translation.y), yaw
 
-    def block_reason(self, now):
-        if not self.active or now - self.nav_stamp > 0.2:
+    def sensor_fault(self, now):
+        if not self.active or now - self.nav_stamp >= 0.2:
             return "/nav_active 未接管或已断流"
-        if not self.healthy or now - self.health_stamp > 0.6:
+        if not self.healthy or now - self.health_stamp >= 0.3:
             return "/gicp_healthy 定位失效或已断流"
         if now - self.scan_stamp > 0.4:
             return "原始 /scan 未收到或已过期"
         if self.polygon_hit:
             return "原始 /scan 触发 PolygonStop"
         return ""
+
+    def block_reason(self, now):
+        if now - self.nav_stamp >= 0.2 or now - self.health_stamp >= 0.3:
+            self.interrupt_goal(now)
+        return self.sensor_fault(now) or (
+            "目标已中断，等待 /sentry_decision/rearm" if self.interrupted else "")
 
     def update(self):
         now = time.monotonic()
@@ -214,9 +241,9 @@ class DecisionNode(Node):
         d = self.engine.step(now, r, world)
         choice = d.choice
         if nav:
-            if nav.busy and (not choice.target or self.tag != choice.tag):
+            if nav.busy and (reason or not choice.target or self.tag != choice.tag):
                 nav.cancel(now)
-            elif choice.issued and not nav.busy:
+            elif choice.issued and not reason and not nav.busy:
                 if nav.send(choice.tag, *d.point, yaw, now):
                     self.tag = choice.tag
                 else:

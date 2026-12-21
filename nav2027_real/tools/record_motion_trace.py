@@ -22,12 +22,21 @@ clear report and exits non-zero; on success it keeps recording read-only.
 Usage:
     python3 tools/record_motion_trace.py --out /tmp/nav_trace.jsonl [--duration 60]
     python3 tools/record_motion_trace.py --out /tmp/nav_trace.jsonl --check-gates
+    python3 tools/record_motion_trace.py --out /tmp/obstacles.jsonl --scan-max-m 3.5 --costmaps
+
+Costmap records contain a full OccupancyGrid or a rectangular update, with
+signed int8 values in row-major order. Decode data_zlib_b64 with
+zlib.decompress(base64.b64decode(...)). Apply updates to the last full grid
+for the same topic, using x/y cell offsets. Header time is publication time,
+not proof of when a particular scan was integrated.
 """
 import argparse
+import base64
 import json
 import math
 import os
 import time
+import zlib
 
 import rclpy
 from action_msgs.msg import GoalStatusArray
@@ -42,12 +51,14 @@ from rclpy.qos import (
     qos_profile_sensor_data,
 )
 from sensor_msgs.msg import LaserScan
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, String
 import tf2_ros
 
-VEL_TOPICS = ("/cmd_vel_nav", "/cmd_vel_spin", "/cmd_vel_smoothed", "/cmd_vel")
+VEL_TOPICS = ("/cmd_vel_nav", "/cmd_vel_spin", "/cmd_vel_smoothed",
+              "/cmd_vel_guarded", "/cmd_vel")
 PATH_TOPICS = ("/plan", "/plan_smoothed", "/local_plan")
-LOG_NODES = ("collision_monitor", "bt_navigator", "controller_server")
+LOG_NODES = ("collision_monitor", "bt_navigator", "controller_server",
+             "planner_server", "behavior_server", "spin_cmd_mixer")
 GATE_KEYS = ("nav_active", "gicp_healthy", "scan")
 GATE_WINDOW_S = 2.0
 SCAN_FRESH_S = 0.35
@@ -95,7 +106,7 @@ def point_in_polygon(x, y, poly):
 
 
 def classify_scan_frame(ranges, angle_min, angle_increment, frame, stamp_s,
-                        now_s, polygon, range_min, range_max):
+                        now_s, polygon, range_min, range_max, scan_max_m=0.85):
     """Validate one raw scan frame; invalid frames must never count as 0 points."""
     rmin = float(range_min)
     rmax = float(range_max)
@@ -107,7 +118,7 @@ def classify_scan_frame(ranges, angle_min, angle_increment, frame, stamp_s,
                     rmin <= r <= rmax)
         if in_range:
             valid_ranges += 1
-        if math.isfinite(r) and 0.10 <= r <= 0.85:
+        if math.isfinite(r) and 0.10 <= r <= scan_max_m:
             bearing = math.degrees(angle_min + i * angle_increment)
             near.append([round(bearing, 2), round(float(r), 3)])
     header_age = now_s - stamp_s
@@ -137,12 +148,13 @@ def classify_scan_frame(ranges, angle_min, angle_increment, frame, stamp_s,
 
 
 class TraceRecorder(Node):
-    def __init__(self, out_path, stop_polygon=None):
+    def __init__(self, out_path, stop_polygon=None, scan_max_m=0.85, costmaps=False):
         super().__init__("nav_motion_trace_recorder")
         self.out = open(out_path, "w", buffering=1)
         self.counts = {}
         self.last_path = {}
         self.stop_polygon = stop_polygon
+        self.scan_max_m = scan_max_m
         self.gate_first_seen = {k: None for k in GATE_KEYS}
         self.gate_seen = {k: 0 for k in GATE_KEYS}
         self.gate_window_start = None
@@ -176,19 +188,53 @@ class TraceRecorder(Node):
             GoalStatusArray, "/follow_path/_action/status",
             lambda m: self.on_status("/follow_path", m), best_effort)
         self.create_subscription(
-            Bool, "/nav_active", self.on_nav_active, best_effort)
+            Bool, "/nav_active", self.on_nav_active, 10)
         self.create_subscription(
-            Bool, "/gicp_healthy", self.on_gicp_healthy, best_effort)
+            Bool, "/gicp_healthy", self.on_gicp_healthy, 10)
+        if costmaps:
+            from map_msgs.msg import OccupancyGridUpdate
+            from nav_msgs.msg import OccupancyGrid
+            for topic in ("/scan_marking_input", "/scan_marking", "/scan_marking_global"):
+                self.create_subscription(LaserScan, topic,
+                    lambda m, t=topic: self.on_scan(m, t), qos_profile_sensor_data)
+            latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+            for layer in ("global", "local"):
+                topic = f"/{layer}_costmap/costmap"
+                self.create_subscription(OccupancyGrid, topic,
+                    lambda m, t=topic: self.on_grid(t, m, True), latched)
+                self.create_subscription(OccupancyGridUpdate, topic + "_updates",
+                    lambda m, t=topic: self.on_grid(t, m, False), path_qos)
+            self.create_subscription(String, "/sentry_decision/state",
+                lambda m: self.emit("/sentry_decision/state", {"data": m.data}), 10)
         self.create_subscription(Log, "/rosout", self.on_log, 50)
         self.create_timer(0.05, self.on_tf)
 
-    def emit(self, kind, data):
+    def emit(self, kind, data, received=None):
+        mono, wall = received or (time.monotonic(), time.time())
         self.out.write(json.dumps(
-            {"t": round(time.monotonic() - self.t0, 6),
-             "wall": round(time.time(), 6),
+            {"t": round(mono - self.t0, 6),
+             "wall": round(wall, 6),
              "src": kind, "d": data},
             separators=(",", ":")) + "\n")
         self.counts[kind] = self.counts.get(kind, 0) + 1
+
+    def on_grid(self, topic, msg, full):
+        received = time.monotonic(), time.time()
+        stamp = msg.header.stamp
+        info = msg.info if full else msg
+        data = dict(stamp_ns=stamp.sec * 10**9 + stamp.nanosec,
+                    stamp=stamp.sec + stamp.nanosec * 1e-9,
+                    frame=msg.header.frame_id, full=full,
+                    width=info.width, height=info.height,
+                    x=0 if full else msg.x, y=0 if full else msg.y,
+                    data_zlib_b64=base64.b64encode(zlib.compress(
+                        msg.data.tobytes(), 1)).decode("ascii"))
+        if full:
+            origin = info.origin
+            data.update(resolution=info.resolution,
+                        origin=[origin.position.x, origin.position.y,
+                                yaw_from_quat(origin.orientation)])
+        self.emit("costmap:" + topic, data, received)
 
     def _gate_note(self, key, now, sample):
         self.gate_seen[key] += 1
@@ -216,26 +262,29 @@ class TraceRecorder(Node):
             "vx": float(msg.linear.x), "vy": float(msg.linear.y),
             "wz": float(msg.angular.z)})
 
-    def on_scan(self, msg):
+    def on_scan(self, msg, source="scan"):
+        received = time.monotonic(), time.time()
         frame = str(msg.header.frame_id)
         stamp_s = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         now_s = self.get_clock().now().nanoseconds * 1e-9
         scan = classify_scan_frame(
             msg.ranges, float(msg.angle_min), float(msg.angle_increment),
-            frame, stamp_s, now_s, self.stop_polygon,
-            float(msg.range_min), float(msg.range_max))
-        if self.stop_polygon is not None:
+            frame, stamp_s, now_s, self.stop_polygon if source == "scan" else None,
+            float(msg.range_min), float(msg.range_max), self.scan_max_m)
+        if source == "scan" and self.stop_polygon is not None:
             self.gate_scan_last_frame = frame
             self._gate_note("scan", time.monotonic(), scan)
         data = {
             "stamp": stamp_s,
+            "stamp_ns": msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec,
+            "scan_max_m": self.scan_max_m,
             "frame": frame,
             "angle_min_deg": round(math.degrees(float(msg.angle_min)), 3),
             "angle_inc_deg": round(math.degrees(float(msg.angle_increment)), 4),
             "near": scan["near"]}
         if scan["stop_points"] is not None:
             data["stop_points"] = scan["stop_points"]
-        self.emit("scan", data)
+        self.emit(source, data, received)
 
     def on_path(self, topic, msg):
         xy = [[round(float(p.pose.position.x), 5),
@@ -369,6 +418,10 @@ class TraceRecorder(Node):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", required=True)
+    ap.add_argument("--scan-max-m", type=float, default=0.85,
+                    help="maximum recorded scan range in metres (default 0.85)")
+    ap.add_argument("--costmaps", action="store_true",
+                    help="record marking scans, local/global grids, updates and decision state")
     ap.add_argument("--duration", type=float, default=0.0,
                     help="seconds to record after gates pass (0 = until Ctrl-C)")
     ap.add_argument("--check-gates", action="store_true",
@@ -379,6 +432,8 @@ def main():
     ap.add_argument("--params-yaml", default=DEFAULT_PARAMS_YAML,
                     help="live Nav2 YAML containing PolygonStop points")
     args = ap.parse_args()
+    if not math.isfinite(args.scan_max_m) or args.scan_max_m < 0.36:
+        ap.error("--scan-max-m must be finite and at least 0.36")
 
     stop_polygon = None
     if args.check_gates:
@@ -390,7 +445,8 @@ def main():
             raise SystemExit(2)
 
     rclpy.init()
-    node = TraceRecorder(args.out, stop_polygon=stop_polygon)
+    node = TraceRecorder(args.out, stop_polygon=stop_polygon,
+                         scan_max_m=args.scan_max_m, costmaps=args.costmaps)
     gate_passed = not args.check_gates
     exit_code = 0
     try:

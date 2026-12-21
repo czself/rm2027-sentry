@@ -98,6 +98,9 @@ void OmniPidPursuitController::configure(
     node, plugin_name_ + ".straight_cruise_speed", rclcpp::ParameterValue(0.0));
   declare_parameter_if_not_declared(
     node, plugin_name_ + ".steering_response_s", rclcpp::ParameterValue(0.0));
+  for (const auto * key : {".cte_kp", ".cte_max_vel", ".cte_preview_s"}) {
+    declare_parameter_if_not_declared(node, plugin_name_ + key, rclcpp::ParameterValue(0.0));
+  }
   declare_parameter_if_not_declared(
     node, plugin_name_ + ".v_linear_min", rclcpp::ParameterValue(-3.0));
   declare_parameter_if_not_declared(
@@ -147,6 +150,15 @@ void OmniPidPursuitController::configure(
     plugin_name_ + ".approach_velocity_scaling_dist", approach_velocity_scaling_dist_);
   node->get_parameter(plugin_name_ + ".straight_cruise_speed", straight_cruise_speed_);
   node->get_parameter(plugin_name_ + ".steering_response_s", steering_response_s_);
+  node->get_parameter(plugin_name_ + ".cte_kp", cte_kp_);
+  node->get_parameter(plugin_name_ + ".cte_max_vel", cte_max_vel_);
+  node->get_parameter(plugin_name_ + ".cte_preview_s", cte_preview_s_);
+  if (!std::isfinite(cte_kp_) || !std::isfinite(cte_max_vel_) || !std::isfinite(cte_preview_s_) ||
+    cte_kp_ < 0.0 || cte_max_vel_ < 0.0 || cte_preview_s_ < 0.0 || cte_preview_s_ > 0.6)
+  {
+    throw nav2_core::PlannerException("Invalid cross-track feedback parameters");
+  }
+  last_command_s_ = 0.0;
   if (approach_velocity_scaling_dist_ > costmap_->getSizeInMetersX() / 2.0) {
     RCLCPP_WARN(
       logger_,
@@ -337,10 +349,41 @@ geometry_msgs::msg::TwistStamped OmniPidPursuitController::computeVelocityComman
   geometry_msgs::msg::TwistStamped cmd_vel;
   cmd_vel.header = pose.header;
   if (!isCollisionDetected(costmap_frame_local_plan)) {
+    if (translation_allowed && straight_cruise_speed_ == 0.0 &&
+      cte_kp_ > 0.0 && cte_max_vel_ > 0.0 && cte_preview_s_ > 0.0 && lin_vel > 0.0)
+    {
+      const double now = clock_->now().seconds();
+      const double dt = now - last_command_s_;
+      if (dt <= 0.0 || dt > 3.0 * control_duration_) {
+        filtered_vx_ = filtered_vy_ = 0.0;
+      }
+      // Blend odometry with recent command history to cover the measured
+      // actuation delay without differentiating odometry or path error.
+      const double vx = robot_cos * filtered_vx_ + robot_sin * filtered_vy_;
+      const double vy = robot_cos * filtered_vy_ - robot_sin * filtered_vx_;
+      const straight_cruise::Point2D predicted{
+        cte_preview_s_ * (0.45 * velocity.linear.x + 0.55 * vx),
+        cte_preview_s_ * (0.45 * velocity.linear.y + 0.55 * vy)};
+      std::vector<straight_cruise::Point2D> points;
+      points.reserve(transformed_plan.poses.size());
+      for (const auto & ps : transformed_plan.poses) {
+        points.push_back({ps.pose.position.x, ps.pose.position.y});
+      }
+      theta_dist += straight_cruise::previewCorrection(
+        points, predicted, theta_dist, lin_vel, cte_kp_, cte_max_vel_,
+        approach_velocity_scaling_dist_);
+      const double alpha = 1.0 - std::exp(-control_duration_ / 0.14);
+      filtered_vx_ += alpha * (lin_vel * std::cos(theta_dist + robot_yaw) - filtered_vx_);
+      filtered_vy_ += alpha * (lin_vel * std::sin(theta_dist + robot_yaw) - filtered_vy_);
+      last_command_s_ = now;
+    } else {
+      last_command_s_ = 0.0;
+    }
     cmd_vel.twist.linear.x = lin_vel * cos(theta_dist);
     cmd_vel.twist.linear.y = lin_vel * sin(theta_dist);
     cmd_vel.twist.angular.z = angular_vel;
   } else {
+    last_command_s_ = 0.0;
     throw nav2_core::PlannerException("Collision detected in the trajectory. Stopping the robot!");
   }
 

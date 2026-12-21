@@ -3,7 +3,8 @@
 
 Pipeline:
   controller_server (cmd_vel_nav) -> spin_cmd_mixer (cmd_vel_spin)
-    -> velocity_smoother (cmd_vel_smoothed) -> collision_monitor (/cmd_vel)
+    -> velocity_smoother (cmd_vel_smoothed) -> safety gate (cmd_vel_guarded)
+    -> collision_monitor (/cmd_vel)
 
 Features:
   - spin_wz (/nav_spin_wz): cruising spin rate while translating (e.g. 3.4 rad/s, 100W friendly)
@@ -16,12 +17,15 @@ import math
 import time
 
 import rclpy
+from action_msgs.msg import GoalStatus, GoalStatusArray
 from geometry_msgs.msg import Twist
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from std_msgs.msg import Bool, Float32
 
 MAX_ABS_SPIN_WZ = 6.5
+NAV_TIMEOUT_S = 0.20
+GICP_TIMEOUT_S = 0.30
 
 
 class SpinCmdMixer(Node):
@@ -47,6 +51,11 @@ class SpinCmdMixer(Node):
 
         self.nav_active = False
         self.gicp_healthy = False
+        self.nav_stamp = self.health_stamp = -math.inf
+        self.enabled = False
+        self.interrupted = False
+        self.enabled_since_ns = 0
+        self.idle_armed = True
         self.last_moving_time = 0.0
         self.last_cmd_time = 0.0
         # True only while the mixer's own idle spin is the last published command.
@@ -57,13 +66,21 @@ class SpinCmdMixer(Node):
         spin_topic = self.get_parameter("spin_topic").value
         idle_spin_topic = self.get_parameter("idle_spin_topic").value
 
-        self.pub = self.create_publisher(Twist, out_topic, 10)
-        self.create_subscription(Twist, in_topic, self.on_cmd, 10)
+        self.pub = self.create_publisher(Twist, out_topic, 1)
+        self.create_subscription(Twist, in_topic, self.on_cmd, 1)
+        # The smoother can ramp for several more cycles after a zero input.
+        # Gate its output too, keeping collision_monitor the only final writer.
+        self.guarded = self.create_publisher(Twist, 'cmd_vel_guarded', 1)
+        self.create_subscription(Twist, 'cmd_vel_smoothed', self.on_smoothed, 1)
+        for action in ('navigate_to_pose', 'navigate_through_poses'):
+            self.create_subscription(GoalStatusArray, f'/{action}/_action/status',
+                                     self.on_goal_status, 10)
         self.create_subscription(Float32, spin_topic, self.on_spin_topic, 10)
         self.create_subscription(Float32, idle_spin_topic, self.on_idle_spin_topic, 10)
         self.create_subscription(Bool, "/nav_active", self.on_nav_active, 10)
         self.create_subscription(Bool, "/gicp_healthy", self.on_gicp_healthy, 10)
         self.add_on_set_parameters_callback(self.on_params)
+        self.create_timer(0.01, self.watchdog)
         self.create_timer(0.05, self.on_idle_timer)
         self.get_logger().info(
             f"{in_topic} -> {out_topic} (spin_wz={self.spin_wz:.2f}, "
@@ -83,8 +100,10 @@ class SpinCmdMixer(Node):
                 self.spin_wz = self._clamp(float(p.value))
             elif p.name == "idle_spin_wz":
                 self.idle_spin_wz = self._clamp(float(p.value))
+                self.idle_armed = self.watchdog()
             elif p.name == "spin_when_idle":
                 self.spin_when_idle = bool(p.value)
+                self.idle_armed = self.watchdog()
             elif p.name == "moving_threshold":
                 self.moving_threshold = max(0.0, float(p.value))
             elif p.name == "phase_lead_s":
@@ -101,18 +120,55 @@ class SpinCmdMixer(Node):
     def on_idle_spin_topic(self, msg):
         idle_before = self._effective_idle_wz()
         self.idle_spin_wz = self._clamp(float(msg.data))
+        self.idle_armed = self.watchdog()
         self.get_logger().info(f"Updated idle_spin_wz via topic: {self.idle_spin_wz:.2f} rad/s")
         self._release_hold_if_idle_ended(idle_before, "idle topic")
 
     def on_nav_active(self, msg):
-        idle_before = self._effective_idle_wz()
+        self.watchdog()
         self.nav_active = bool(msg.data)
-        self._release_hold_if_idle_ended(idle_before, "nav_active")
+        self.nav_stamp = time.monotonic()
+        self.watchdog()
 
     def on_gicp_healthy(self, msg):
-        idle_before = self._effective_idle_wz()
+        self.watchdog()
         self.gicp_healthy = bool(msg.data)
-        self._release_hold_if_idle_ended(idle_before, "gicp_healthy")
+        self.health_stamp = time.monotonic()
+        self.watchdog()
+
+    def watchdog(self):
+        now = time.monotonic()
+        ready = (self.nav_active and self.gicp_healthy
+                 and now - self.nav_stamp < NAV_TIMEOUT_S
+                 and now - self.health_stamp < GICP_TIMEOUT_S)
+        if ready != self.enabled:
+            self.enabled = ready
+            if ready:
+                self.enabled_since_ns = self.get_clock().now().nanoseconds
+            else:
+                self.interrupted = True
+                self.idle_armed = False
+                self.hold_active = False
+                self.last_cmd_time = self.last_moving_time = 0.0
+                self.pub.publish(Twist())
+                self.guarded.publish(Twist())
+        return ready and not self.interrupted
+
+    def on_goal_status(self, msg):
+        # RC bounce or a late result must never revive the interrupted goal.
+        if not self.interrupted or not self.enabled:
+            return
+        for status in msg.status_list:
+            stamp = status.goal_info.stamp
+            if (status.status == GoalStatus.STATUS_EXECUTING and
+                    stamp.sec * 10**9 + stamp.nanosec > self.enabled_since_ns):
+                self.interrupted = False
+                self.last_moving_time = time.monotonic()
+                return
+
+    def on_smoothed(self, msg):
+        allowed = self.watchdog() and (self.last_cmd_time or self.hold_active)
+        self.guarded.publish(msg if allowed else Twist())
 
     def _release_hold_if_idle_ended(self, idle_before, reason):
         # While holding, the mixer itself keeps republishing idle spin upstream.
@@ -130,7 +186,7 @@ class SpinCmdMixer(Node):
         )
 
     def _effective_idle_wz(self):
-        if not (self.nav_active and self.gicp_healthy):
+        if not self.watchdog() or not self.idle_armed:
             return 0.0
         if abs(self.idle_spin_wz) > 1e-4:
             return self.idle_spin_wz
@@ -139,6 +195,9 @@ class SpinCmdMixer(Node):
         return 0.0
 
     def on_cmd(self, msg):
+        if not self.watchdog():
+            self.pub.publish(Twist())
+            return
         now = time.monotonic()
         self.last_cmd_time = now
         out = Twist()

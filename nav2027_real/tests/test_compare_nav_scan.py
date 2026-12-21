@@ -6,7 +6,35 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from compare_nav_scan import isolated_bins
+from compare_nav_scan import global_speckles, isolated_bins
+
+
+class GlobalMarkingTest(unittest.TestCase):
+    inc = np.pi / 360
+
+    def test_singleton_only_on_first_observation(self):
+        prev = np.full(720, np.inf)
+        r = prev.copy()
+        r[709] = .370
+        self.assertEqual([709], global_speckles(r, self.inc, prev))
+        self.assertEqual([], global_speckles(r, self.inc, r))
+        self.assertEqual([], global_speckles(r, self.inc, None))
+        self.assertEqual(.370, r[709])
+
+    def test_seam_and_missing_bins(self):
+        r = np.full(720, np.inf)
+        r[[0, 719, 250, 259]] = [.37, .38, .39, .44]
+        self.assertEqual([], global_speckles(r, self.inc, np.full_like(r, np.inf)))
+
+    def test_box_face_and_outside_band(self):
+        prev = np.full(720, 3.)
+        a = (np.arange(720) - 360) * self.inc
+        for distance in (.36, .40, 1., 3.5, 6.):
+            r = prev.copy()
+            mask = np.abs(a) <= np.arctan(.10 / distance)
+            r[mask] = distance / np.cos(a[mask])
+            r[10], r[110] = .33, .52
+            self.assertEqual([], global_speckles(r, self.inc, prev))
 
 
 class NearReturnsTest(unittest.TestCase):

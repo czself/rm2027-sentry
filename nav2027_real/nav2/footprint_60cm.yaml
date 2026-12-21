@@ -1,3 +1,5 @@
+# 60 cm profile. The 2 cm planning buffer leaves 9.5 cm per side
+# when centred in an 83 cm passage. Verify actual clearance separately.
 local_costmap:
   local_costmap:
     ros__parameters:

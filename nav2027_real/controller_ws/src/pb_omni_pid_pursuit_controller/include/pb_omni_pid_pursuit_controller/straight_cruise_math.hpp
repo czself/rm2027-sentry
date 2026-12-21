@@ -32,6 +32,12 @@ struct Point2D
   double y;
 };
 
+// Direction-only correction for a holonomic drive. The pose and path are in
+// base_link. A zero gain or limit preserves the pursuit direction.
+double previewCorrection(
+  const std::vector<Point2D> & path, Point2D predicted, double pursuit_angle,
+  double speed, double cte_kp, double max_lateral_speed, double approach_distance);
+
 // Local path starts at arc length 0. Returns bend in [0, 1] from the maximum
 // chord angle at s=0.20..0.65 m (0.05 m step), mapped linearly from 12..40 deg.
 double computeBend(const std::vector<Point2D> & path);
