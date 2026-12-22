@@ -48,6 +48,9 @@ static uint8_t last_nav_active = 0U;
  */
 static uint8_t follow_recovery_pending = 1U;
 static ChassisTuningSnapshot last_tuning_snapshot;
+#if ROBOT_PROFILE_SENTINEL
+static bool manual_yaw_pending;
+#endif
 
 static float ReadMotorSpeedRadS(const DJIMotorInstance *motor)
 {
@@ -179,7 +182,9 @@ void Chassis_Update(Input_Data_t *input)
     float yaw_offset_rate_rad_s;
     float manual_wz;
     float follow_wz = 0.0f;
+    float follow_kp = CHASSIS_FOLLOW_WZ_KP;
     float follow_kd = CHASSIS_FOLLOW_WZ_KD;
+    float follow_limit = CHASSIS_FOLLOW_WZ_MAX;
     float follow_reference_rate_rad_s = 0.0f;
     float follow_feedforward_gain = 0.0f;
     float translation_wheel_speed_rad_s[4] = {0.0f};
@@ -220,6 +225,11 @@ void Chassis_Update(Input_Data_t *input)
     if (!isfinite(yaw_offset_rate_rad_s)) {
         yaw_offset_rate_rad_s = 0.0f;
     }
+#if ROBOT_PROFILE_SENTINEL
+    if (input->nav_active != 0U || input->control_mode != ROBOT_CONTROL_FOLLOW) {
+        manual_yaw_pending = false;
+    }
+#endif
     if (input->control_mode != last_control_mode) {
         if (RobotControl_IsSpin(last_control_mode) &&
             !RobotControl_IsSpin(input->control_mode)) {
@@ -317,6 +327,20 @@ void Chassis_Update(Input_Data_t *input)
         if (follow_mode != 0U) {
             if (input->control_mode == ROBOT_CONTROL_FOLLOW) {
                 follow_kd = CHASSIS_MANUAL_FOLLOW_WZ_KD;
+#if ROBOT_PROFILE_SENTINEL
+                /* 松杆后保持 D=0.8，减小位置项，将 D/P 对应的制动提前量从 27 ms 调至 100 ms。
+                 * 夹角和相对转速均已收敛时恢复原保持刚度。 */
+                if (input->yaw_control_active != 0U) {
+                    manual_yaw_pending = true;
+                } else if (manual_yaw_pending) {
+                    if (fabsf(yaw_offset_rad) < (float)M_PI / 180.0f &&
+                        fabsf(yaw_offset_rate_rad_s) < 0.2f) {
+                        manual_yaw_pending = false;
+                    } else {
+                        follow_kp = 8.0f;
+                    }
+                }
+#endif
                 /* Gimbal_Update publishes this cycle's operator speed target
                  * before Chassis_Update. It is deg/s, not measured gyro rate.
                  * Releasing manual Yaw leaves the original hold controller. */
@@ -328,6 +352,20 @@ void Chassis_Update(Input_Data_t *input)
                         follow_reference_rate_rad_s =
                             yaw_speed_ref_deg_s * ((float)M_PI / 180.0f);
                         follow_feedforward_gain = CHASSIS_MANUAL_FOLLOW_RATE_FF_GAIN;
+#if ROBOT_PROFILE_SENTINEL
+                        /* 手动快转超过常规跟随上限时，按轮速余量等比例增加前馈。
+                         * 反打时若夹角仍在旧方向，不放大旧方向的追赶限幅。
+                         * 松杆后按原限幅回正，不改变导航和小陀螺。 */
+                        const float fast_limit = fminf(
+                            fabsf(follow_reference_rate_rad_s),
+                            CHASSIS_MAX_ROTATION_SPEED_RAD_S);
+                        if (fast_limit > follow_limit) {
+                            follow_feedforward_gain *= fast_limit / follow_limit;
+                            if (yaw_offset_rad * follow_reference_rate_rad_s >= 0.0f) {
+                                follow_limit = fast_limit;
+                            }
+                        }
+#endif
                     }
                 }
             }
@@ -347,10 +385,10 @@ void Chassis_Update(Input_Data_t *input)
                     yaw_offset_rad,
                     yaw_offset_rate_rad_s,
                     follow_wz_integral,
-                    CHASSIS_FOLLOW_WZ_KP,
+                    follow_kp,
                     CHASSIS_FOLLOW_WZ_KI,
                     follow_kd,
-                    CHASSIS_FOLLOW_WZ_MAX,
+                    follow_limit,
                     follow_reference_rate_rad_s,
                     follow_feedforward_gain,
                     &follow_output)) {
@@ -535,6 +573,9 @@ void Chassis_Stop(void)
     filtered_wz = 0.0f;
     follow_wz_integral = 0.0f;
     chassis_last_tick = 0U;
+#if ROBOT_PROFILE_SENTINEL
+    manual_yaw_pending = false;
+#endif
     last_control_mode = ROBOT_CONTROL_FOLLOW;
     last_nav_active = 0U;
     follow_recovery_pending = 1U;
