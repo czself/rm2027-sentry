@@ -301,6 +301,7 @@ void RMSerialDriver::sendData(const auto_aim_interfaces::msg::Target::SharedPtr 
     }
     SendPacket packet;
     packet.set_tracking(msg->tracking && coordinates_valid);
+    packet.set_fire_advice(msg->tracking && coordinates_valid);
     packet.set_id(id_unit8_map.at(msg->id));
     packet.set_armors_num(msg->armors_num);
     packet.seq = send_seq_++;

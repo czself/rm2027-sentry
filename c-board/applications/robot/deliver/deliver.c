@@ -6,6 +6,9 @@
 #include "deliver.h"
 #include "deliver_trigger.h"
 #include "robot_config.h"
+#if ROBOT_PROFILE_SENTINEL
+#include "gimbal.h"
+#endif
 #include "robot_types.h"
 #include "referee.h"
 #include "debug.h"
@@ -484,11 +487,20 @@ void Deliver_Update(Input_Data_t *input)
         single_settle_start_ms = 0U;
     }
 
+#if ROBOT_PROFILE_SENTINEL
+    /* Gate only the loader; SC enabled below still keeps friction spun up. */
+    continuous_requested = Deliver_ContinuousRequested(
+        input->deliver_mode == ROBOT_DELIVER_CONTINUOUS,
+        input->deliver_trigger_down != 0U,
+        RobotControl_IsAutoAim(input->control_mode),
+        Gimbal_IsSentinelAutoDeliverEnabled(), Gimbal_IsSentinelFireAuthorized()) ? 1U : 0U;
+#else
     continuous_requested =
         (input->deliver_mode == ROBOT_DELIVER_CONTINUOUS &&
          input->deliver_trigger_down != 0U)
             ? 1U
             : 0U;
+#endif
 
     if (continuous_requested != 0U) {
         deliver_state = DELIVER_CONTINUOUS;

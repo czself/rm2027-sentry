@@ -5,6 +5,9 @@
 //   target_transform_test.cpp -o /tmp/target_transform_test
 
 #include "rm_serial_driver/target_transform.hpp"
+#include "rm_serial_driver/packet.hpp"
+
+#include <cstring>
 
 #include <array>
 #include <cstdlib>
@@ -58,6 +61,24 @@ tf2::Vector3 MatrixRotate(
     }
   }
   return {result[0], result[1], result[2]};
+}
+
+void TestFireAdviceWireBit()
+{
+  rm_serial_driver::SendPacket packet;
+  packet.set_tracking(true); packet.set_id(5); packet.set_armors_num(4);
+  const auto original = packet.flags;
+  packet.set_fire_advice(true);
+  Require(packet.fire_advice(), "advice accessor");
+  const auto bytes = rm_serial_driver::toVector(packet);
+  Require(bytes.size() == 52 && (bytes[2] & 0x80U) != 0, "advice is wire bit 7");
+  rm_serial_driver::SendPacket decoded;
+  std::memcpy(&decoded, bytes.data(), sizeof(decoded));
+  Require(decoded.fire_advice() && decoded.tracking() && decoded.id() == 5 &&
+    decoded.armors_num() == 4, "advice round trip preserves other flags");
+  packet.set_fire_advice(false);
+  Require(!packet.fire_advice() && packet.flags == original, "clearing only advice bit");
+  std::cout << "PASS: DELIVER_ADVICE bit 7 round trip and flag preservation\n";
 }
 
 void TestPitchConvention()
@@ -187,6 +208,7 @@ void TestPassthroughAndFailure()
 
 int main()
 {
+  TestFireAdviceWireBit();
   TestPitchConvention();
   TestTransforms();
   TestPassthroughAndFailure();

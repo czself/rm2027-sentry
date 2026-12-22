@@ -151,7 +151,7 @@
 #define VISION_MAX_RATE_PITCH_DEG_S    540.0f
 
 /* 世界系目标角速度前瞻；VL 0 可在线关闭全部速度前瞻与帧间外推。 */
-#define VISION_TARGET_LEAD_MS          45U
+#define VISION_TARGET_LEAD_MS          65U
 #define VISION_LEAD_EXTRAP_ENABLE      1U
 
 /* Stage 2: gimbal_odom TF + aim_at_armor_center=false 同步启用；AS 可在线切换。 */

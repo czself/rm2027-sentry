@@ -137,6 +137,8 @@ void NumberClassifier::classify(std::vector<Armor> & armors)
         ? cv::norm(armor.left_light.center - armor.right_light.center) / avg_len : 99.0;
       const bool blank_black_panel_ok =
         (armor.type == ArmorType::SMALL) &&
+        (armor.left_light.length >= 16.0) &&
+        (armor.right_light.length >= 16.0) &&
         (cd >= 0.9 && cd <= 3.1) &&
         (armor.roi_gray_mean <= 26.0) &&
         (armor.roi_gray_std <= 18.0);

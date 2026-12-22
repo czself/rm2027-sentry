@@ -151,8 +151,33 @@ static void TestOverrun(void)
     CHECK(count == 1U && strcmp(lines[0], "new") == 0);
 }
 
+static void TestAutoFireCommand(void)
+{
+    bool enabled = false;
+    CHECK(TuningTelemetry_ParseAutoFireCommand("AF 1", &enabled) && enabled);
+    CHECK(TuningTelemetry_ParseAutoFireCommand("AF 0", &enabled) && !enabled);
+    CHECK(TuningTelemetry_ParseAutoFireCommand("AF\t 1 \t", &enabled) && enabled);
+    const char *invalid[] = {"", "A", "AF", "AF1", "AF 2", "AF -1", "AF 0.5",
+        "AF 1.0", "AF 1e0", "AF 01", "AF NaN", "AF Inf", "AF 1 extra", "AF 0 1", "AS 1"};
+    for (size_t i = 0U; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        enabled = false;
+        CHECK(!TuningTelemetry_ParseAutoFireCommand(invalid[i], &enabled));
+        CHECK(!enabled);
+    }
+    CHECK(!TuningTelemetry_ParseAutoFireCommand(NULL, &enabled));
+    CHECK(!TuningTelemetry_ParseAutoFireCommand("AF 1", NULL));
+    /* The actual DMA line parser delivers complete AF commands across polls. */
+    Reset(0U);
+    WriteBytes("AF ", 3U); Poll(); CHECK(count == 0U);
+    WriteBytes("1\r\nAF 0\n", 8U); Poll();
+    CHECK(count == 2U);
+    CHECK(TuningTelemetry_ParseAutoFireCommand(lines[0], &enabled) && enabled);
+    CHECK(TuningTelemetry_ParseAutoFireCommand(lines[1], &enabled) && !enabled);
+}
+
 int main(void)
 {
+    TestAutoFireCommand();
     TestLines();
     TestLineLimits();
     TestWrap();

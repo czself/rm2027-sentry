@@ -572,3 +572,18 @@ target_compile_features(test_gimbal_antispin PRIVATE c_std_11)
 target_compile_options(test_gimbal_antispin PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_link_libraries(test_gimbal_antispin PRIVATE m)
 add_test(NAME gimbal_antispin COMMAND test_gimbal_antispin)
+
+add_executable(test_sentinel_fire_auth
+    sentinel_fire_auth_test.c
+    ../../applications/robot/config/profiles/sentinel_deliver_auth.c
+    ../../applications/robot/deliver/deliver_trigger.c
+)
+target_include_directories(test_sentinel_fire_auth PRIVATE
+    ../../applications/robot/config/profiles
+    ../../applications/robot/deliver
+    ../../applications/robot/gimbal
+)
+target_compile_features(test_sentinel_fire_auth PRIVATE c_std_11)
+target_compile_options(test_sentinel_fire_auth PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(test_sentinel_fire_auth PRIVATE m)
+add_test(NAME sentinel_fire_auth COMMAND test_sentinel_fire_auth)

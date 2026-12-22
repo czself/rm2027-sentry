@@ -27,6 +27,8 @@ typedef struct {
     float aim_x_m;
     float aim_y_m;
     float aim_z_m;
+    float aim_yaw_rate_deg_s;
+    float aim_pitch_rate_deg_s;
     /* True for every valid center-to-plate solve, including stationary targets.
      * The caller must suppress optical angular lead whenever this is true. */
     bool ekf_reconstructed;
@@ -97,6 +99,7 @@ static inline void GimbalAntiSpin_Solve(
     float best_abs = 4.0f; /* Wrapped angular distance never exceeds pi. */
     float best_diff = 0.0f;
     float best_x = x, best_y = y, best_z = z, best_radius = r1;
+    float best_angle = 0.0f;
 
     if (out == NULL) {
         GimbalAntiSpin_Reset(state);
@@ -186,9 +189,11 @@ static inline void GimbalAntiSpin_Solve(
     xc = center_x_level + velocity_x_level * t;
     yc = center_y_roll + velocity_y_roll * t;
     zc = center_z_level + velocity_z_level * t;
-    /* Below the spin hysteresis band, retain measured plate phase while
-     * predicting translation. The incoming point is still the robot center. */
-    yaw_p = level_yaw + (state->spinning ? v_yaw_rad_s * t : 0.0f);
+    /* Slow turns still lead the observed plate; stationary rotor noise does
+     * not move its phase. Only the spin state permits selecting other plates. */
+    const float phase_rate = (state->spinning || spin_rate >= 0.35f)
+                                 ? v_yaw_rad_s : 0.0f;
+    yaw_p = level_yaw + phase_rate * t;
     const float predicted_distance = hypotf(xc, yc);
     if (!Gimbal_FloatIsFinite(xc) || !Gimbal_FloatIsFinite(yc) ||
         !Gimbal_FloatIsFinite(zc) || !Gimbal_FloatIsFinite(yaw_p) ||
@@ -221,6 +226,7 @@ static inline void GimbalAntiSpin_Solve(
             best_y = plate_y;
             best_z = plate_z;
             best_radius = radius;
+            best_angle = angle;
         }
     }
 
@@ -243,6 +249,38 @@ static inline void GimbalAntiSpin_Solve(
     out->aim_x_m = aim_x;
     out->aim_y_m = aim_y;
     out->aim_z_m = aim_z;
+    /* Differentiate the SAME selected plate/mode, never re-run selection at
+     * t+dt. A plate switch would create a fictitious angular-rate impulse. */
+    if (velocity_x_level != 0.0f || velocity_y_roll != 0.0f ||
+        velocity_z_level != 0.0f || (!center_locked && phase_rate != 0.0f)) {
+        const float dt = 0.01f;
+        const float next_xc = xc + velocity_x_level * dt;
+        const float next_yc = yc + velocity_y_roll * dt;
+        const float next_angle = center_locked ? atan2f(next_yc, next_xc)
+                                                : best_angle + phase_rate * dt;
+        const float next_x_level = next_xc - best_radius * cosf(next_angle);
+        const float next_y_level = next_yc - best_radius * sinf(next_angle);
+        const float next_z_level = best_z + velocity_z_level * dt;
+        const float next_x = cp * next_x_level - sp * next_z_level;
+        const float next_z_pitch = sp * next_x_level + cp * next_z_level;
+        const float next_y = cr * next_y_level + sr * next_z_pitch;
+        const float next_z = -sr * next_y_level + cr * next_z_pitch;
+        const float horizontal = hypotf(aim_x, aim_y);
+        const float next_horizontal = hypotf(next_x, next_y);
+        if (Gimbal_FloatIsFinite(next_x) && Gimbal_FloatIsFinite(next_y) &&
+            Gimbal_FloatIsFinite(next_z) && Gimbal_FloatIsFinite(horizontal) &&
+            Gimbal_FloatIsFinite(next_horizontal) &&
+            horizontal > 1e-6f && next_horizontal > 1e-6f) {
+            const float yaw_rate = remainderf(
+                atan2f(next_y, next_x) - atan2f(aim_y, aim_x), two_pi) * rad_to_deg / dt;
+            const float pitch_rate = (atan2f(aim_z, horizontal) -
+                atan2f(next_z, next_horizontal)) * rad_to_deg / dt;
+            if (Gimbal_FloatIsFinite(yaw_rate) && Gimbal_FloatIsFinite(pitch_rate)) {
+                out->aim_yaw_rate_deg_s = fmaxf(-180.0f, fminf(180.0f, yaw_rate));
+                out->aim_pitch_rate_deg_s = fmaxf(-180.0f, fminf(180.0f, pitch_rate));
+            }
+        }
+    }
     out->ekf_reconstructed = true;
     out->spin_active = state->spinning;
     out->center_locked = center_locked;

@@ -98,6 +98,11 @@ struct SendPacket
     flags = v ? static_cast<uint16_t>(flags | 0x1U)
               : static_cast<uint16_t>(flags & ~0x1U);
   }
+  void set_fire_advice(bool v)
+  {
+    flags = v ? static_cast<uint16_t>(flags | (1U << 7))
+              : static_cast<uint16_t>(flags & ~(1U << 7));
+  }
   void set_id(uint8_t v)
   {
     flags = static_cast<uint16_t>((flags & ~(0x7U << 1)) | ((v & 0x7U) << 1));

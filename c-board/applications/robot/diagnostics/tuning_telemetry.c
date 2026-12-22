@@ -1,5 +1,7 @@
 #include "tuning_telemetry.h"
 
+#include <stddef.h>
+
 _Static_assert((TUNING_RX_DMA_SIZE & (TUNING_RX_DMA_SIZE - 1U)) == 0U,
                "Ring indexing must survive uint32_t counter rollover");
 
@@ -36,6 +38,28 @@ void TuningTelemetry_RxDrain(TuningTelemetryRx *rx,
             rx->line[rx->length++] = (char)byte;
         }
     }
+}
+
+bool TuningTelemetry_ParseAutoFireCommand(const char *line, bool *enabled)
+{
+    if (line == NULL || enabled == NULL || line[0] != 'A' || line[1] != 'F') {
+        return false;
+    }
+    const char *p = line + 2;
+    if (*p != ' ' && *p != '\t') {
+        return false;
+    }
+    while (*p == ' ' || *p == '\t') { p++; }
+    if (*p != '0' && *p != '1') {
+        return false;
+    }
+    bool value = *p++ == '1';
+    while (*p == ' ' || *p == '\t') { p++; }
+    if (*p != '\0') {
+        return false;
+    }
+    *enabled = value;
+    return true;
 }
 
 #ifndef TUNING_TELEMETRY_RX_ONLY
@@ -462,6 +486,12 @@ static void TuningTelemetry_ProcessCommand(const char *line)
     float values[3];
     float pitch_trim;
     float yaw_trim;
+    bool auto_deliver_enabled;
+
+    if (TuningTelemetry_ParseAutoFireCommand(line, &auto_deliver_enabled)) {
+        (void)Gimbal_SetSentinelAutoDeliverEnabled(auto_deliver_enabled);
+        return;
+    }
 
     if (ParseThreeFloats(line, "PA", values)) {
         (void)Gimbal_SetPitchAnglePid(values[0], values[1], values[2]);

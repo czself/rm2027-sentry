@@ -105,6 +105,8 @@ static const GimbalAntiSpinConfig vision_antispin_config = {
 };
 static GimbalAntiSpinState vision_antispin_state;
 static bool vision_abs_antispin_reconstructed = false;
+static float vision_abs_antispin_yaw_rate_deg_s = 0.0f;
+static float vision_abs_antispin_pitch_rate_deg_s = 0.0f;
 static bool vision_antispin_fire_window_ok = true;
 /* All reference-changing commands share one revision. */
 static uint32_t vision_ref_config_version = 0U;
@@ -128,6 +130,21 @@ static bool vision_fast_yaw_active = false;
 static bool vision_fast_pitch_active = false;
 static uint32_t vision_fast_last_ms = 0U;
 
+#if VISION_LEAD_EXTRAP_ENABLE
+/* Both the 5 ms motor task and 20 ms controller use the same bounded offset,
+ * so handing the reference back cannot rewind an AS trajectory. Caller holds RmCritical. */
+static void ComputeVisionExtrapolation(float age_s, float *yaw, float *pitch)
+{
+    if (vision_abs_antispin_reconstructed) {
+        *yaw = GimbalTargetLead_Clamp(vision_abs_antispin_yaw_rate_deg_s * age_s, 6.0f);
+        *pitch = GimbalTargetLead_Clamp(vision_abs_antispin_pitch_rate_deg_s * age_s, 4.0f);
+    } else {
+        GimbalTargetLead_ComputeOffsetDeg(&vision_lead_state, &vision_lead_config,
+                                         age_s, yaw, pitch);
+    }
+}
+#endif
+
 /* Caller holds RmCritical; a command-only re-solve deliberately does NOT reset
  * the estimator or sequence history. */
 static void ResetVisionLead(void)
@@ -135,6 +152,8 @@ static void ResetVisionLead(void)
     GimbalTargetLead_Reset(&vision_lead_state);
     GimbalAntiSpin_Reset(&vision_antispin_state);
     vision_abs_antispin_reconstructed = false;
+    vision_abs_antispin_yaw_rate_deg_s = 0.0f;
+    vision_abs_antispin_pitch_rate_deg_s = 0.0f;
     vision_antispin_fire_window_ok = true;
     vision_lead_have_seq = false;
     vision_lead_last_target_id = RM_VISION_TARGET_COUNT;
@@ -160,6 +179,7 @@ static uint32_t imu_history_head = 0U;
 static uint32_t imu_history_count = 0U;
 
 #if ROBOT_PROFILE_SENTINEL
+static bool vision_auto_deliver_enable = (SENTINEL_AUTO_DELIVER_ENABLED != 0U);
 static SentinelTargetPolicyState sentinel_policy_state;
 static const SentinelTargetPolicyConfig sentinel_policy_config = {
     .rival_only        = (SENTINEL_TARGET_POLICY == SENTINEL_TARGET_POLICY_RIVAL_ONLY),
@@ -720,10 +740,7 @@ static void RefineVisionMotorReferences(uint32_t now_ms, const attitude_t *attit
     float age_s = fminf((float)(uint32_t)(now_ms - vision_abs_ref_ms) * 0.001f,
                         vision_lead_config.max_extrap_s);
     float yaw_extrap = 0.0f, pitch_extrap = 0.0f;
-    if (!vision_abs_antispin_reconstructed) {
-        GimbalTargetLead_ComputeOffsetDeg(&vision_lead_state, &vision_lead_config,
-                                          age_s, &yaw_extrap, &pitch_extrap);
-    }
+    ComputeVisionExtrapolation(age_s, &yaw_extrap, &pitch_extrap);
     float dt_s = fminf((float)(uint32_t)(now_ms - vision_fast_last_ms) * 0.001f,
                        (float)MAIN_LOOP_PERIOD_MS * 0.001f);
     vision_fast_last_ms = now_ms;
@@ -1247,6 +1264,8 @@ void Gimbal_Update(Input_Data_t *input)
                         vision_lead_state = lead_state;
                         vision_antispin_state = antispin_state;
                         vision_abs_antispin_reconstructed = antispin_result.ekf_reconstructed;
+                        vision_abs_antispin_yaw_rate_deg_s = antispin_result.aim_yaw_rate_deg_s;
+                        vision_abs_antispin_pitch_rate_deg_s = antispin_result.aim_pitch_rate_deg_s;
                         vision_antispin_fire_window_ok = antispin_result.fire_window_ok;
                         vision_lead_last_target_id = target_id;
                         vision_lead_have_seq = true;
@@ -1270,12 +1289,11 @@ void Gimbal_Update(Input_Data_t *input)
                 float pitch_aim_deg = vision_abs_pitch_ref_deg;
 #if VISION_LEAD_EXTRAP_ENABLE
                 RmCriticalState lead_guard = RmCritical_Enter();
-                if (vision_target_lead_ms > 0.0f && !vision_abs_antispin_reconstructed) {
+                if (vision_target_lead_ms > 0.0f || vision_abs_antispin_reconstructed) {
                     float age_s = fminf((float)(uint32_t)(now_ms - vision_abs_ref_ms) * 0.001f,
                                        vision_lead_config.max_extrap_s);
                     float extrap_y, extrap_p;
-                    GimbalTargetLead_ComputeOffsetDeg(&vision_lead_state, &vision_lead_config,
-                                                      age_s, &extrap_y, &extrap_p);
+                    ComputeVisionExtrapolation(age_s, &extrap_y, &extrap_p);
                     yaw_aim_deg += extrap_y;
                     pitch_aim_deg += extrap_p;
                 }
@@ -1370,7 +1388,7 @@ void Gimbal_Update(Input_Data_t *input)
         {
             /*
              * 投送控制授权门控评估 —— 每控制周期运行，输入均来自本帧快照。
-             * 只做诊断（SENTINEL_AUTO_DELIVER_ENABLED=0），不驱动供料。
+             * AF 运行时开关默认关闭；供料层另检查操作者模式与扳机。
              */
             SentinelFireAuthInput fa_input;
             ShootTuningSnapshot deliver_snap;
@@ -1383,7 +1401,6 @@ void Gimbal_Update(Input_Data_t *input)
                                         && DJIMotorIsOnline(motor_yaw)
                                         && DJIMotorIsOnline(motor_pitch);
             fa_input.safety_armed     = true;
-            fa_input.auto_deliver_switch = (SENTINEL_AUTO_DELIVER_ENABLED != 0U);
             fa_input.target_valid     = target_ready;
             fa_input.target_fresh     = true;
             fa_input.target_deliver_advice =
@@ -1424,9 +1441,12 @@ void Gimbal_Update(Input_Data_t *input)
                     (deliver_snap.friction_ready != 0U);
             }
 
+            RmCriticalState auth_guard = RmCritical_Enter();
+            fa_input.auto_deliver_switch = vision_auto_deliver_enable;
             SentinelFireAuth_Evaluate(&sentinel_deliver_auth_state,
                                       &sentinel_deliver_auth_config,
                                       &fa_input);
+            RmCritical_Exit(auth_guard);
         }
 #endif
 
@@ -1560,6 +1580,9 @@ void Gimbal_Stop(void)
 #if VISION_ENABLE
         ResetVisionLead();
         vision_ref_config_version++;
+#endif
+#if ROBOT_PROFILE_SENTINEL
+        SentinelFireAuth_Init(&sentinel_deliver_auth_state);
 #endif
         RmCritical_Exit(hist_state);
     }
@@ -1975,6 +1998,45 @@ bool Gimbal_SetYawSpeedPid(float kp, float ki, float kd)
     return true;
 }
 
+bool Gimbal_SetSentinelAutoDeliverEnabled(bool enabled)
+{
+#if ROBOT_PROFILE_SENTINEL
+    RmCriticalState state = RmCritical_Enter();
+    vision_auto_deliver_enable = enabled;
+    SentinelFireAuth_Init(&sentinel_deliver_auth_state);
+    RmCritical_Exit(state);
+    return true;
+#else
+    (void)enabled;
+    return false;
+#endif
+}
+
+bool Gimbal_IsSentinelAutoDeliverEnabled(void)
+{
+#if ROBOT_PROFILE_SENTINEL
+    RmCriticalState state = RmCritical_Enter();
+    bool enabled = vision_auto_deliver_enable;
+    RmCritical_Exit(state);
+    return enabled;
+#else
+    return false;
+#endif
+}
+
+bool Gimbal_IsSentinelFireAuthorized(void)
+{
+#if ROBOT_PROFILE_SENTINEL && VISION_ENABLE
+    RmCriticalState state = RmCritical_Enter();
+    bool authorized = vision_auto_deliver_enable && gimbal_enabled != 0U &&
+        sentinel_deliver_auth_state.state == SENTINEL_DELIVER_AUTHORIZED;
+    RmCritical_Exit(state);
+    return authorized;
+#else
+    return false;
+#endif
+}
+
 bool Gimbal_SetVisionAntiSpinMode(uint8_t mode)
 {
 #if VISION_ENABLE
@@ -1985,6 +2047,8 @@ bool Gimbal_SetVisionAntiSpinMode(uint8_t mode)
     vision_antispin_mode = mode;
     GimbalAntiSpin_Reset(&vision_antispin_state);
     vision_abs_antispin_reconstructed = false;
+    vision_abs_antispin_yaw_rate_deg_s = 0.0f;
+    vision_abs_antispin_pitch_rate_deg_s = 0.0f;
     vision_antispin_fire_window_ok = true;
     vision_ref_config_version++;
     vision_abs_ref_valid = false;

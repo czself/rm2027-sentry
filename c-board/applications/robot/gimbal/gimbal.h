@@ -129,10 +129,17 @@ bool Gimbal_GetVisionLatencyMs(float *delay_ms);
 
 /** Target world-angle velocity lead (VL, 0..150 ms; not persisted).
  *  Zero disables optical angular lead and inter-frame extrapolation.
- *  Independently enabled AS prediction can still use ballistic flight time.
+ *  Independently enabled AS prediction can still use ballistic flight time
+ *  and kinematic inter-frame extrapolation.
  *  Updates invalidate the latched reference without sampling the frame again. */
 bool Gimbal_SetVisionTargetLeadMs(float lead_ms);
 bool Gimbal_GetVisionTargetLeadMs(float *lead_ms);
+
+/** AF 0/1: RAM-only auto-delivery enable; compile-time default remains off.
+ * Toggling resets authorization. Unsupported profiles return false. */
+bool Gimbal_SetSentinelAutoDeliverEnabled(bool enabled);
+bool Gimbal_IsSentinelAutoDeliverEnabled(void);
+bool Gimbal_IsSentinelFireAuthorized(void);
 
 /** AS 0/1/2: disabled / automatic plate selection / spinning center-lock.
  *  Off by default until host TF and EKF rotor-center output are configured.

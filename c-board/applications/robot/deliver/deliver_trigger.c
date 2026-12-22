@@ -2,6 +2,13 @@
 
 #include <stddef.h>
 
+bool Deliver_ContinuousRequested(bool continuous_mode, bool trigger_down,
+                                  bool auto_aim, bool auto_enabled, bool authorized)
+{
+    return continuous_mode && trigger_down &&
+           (!auto_aim || !auto_enabled || authorized);
+}
+
 void SingleDeliveryTrigger_Init(SingleDeliveryTrigger *trigger)
 {
     if (trigger == NULL) {

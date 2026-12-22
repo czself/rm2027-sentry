@@ -13,6 +13,10 @@ typedef struct {
     uint32_t activation_count;
 } SingleDeliveryTrigger;
 
+/** Manual continuous delivery is unchanged; AF gates only auto-aim modes. */
+bool Deliver_ContinuousRequested(bool continuous_mode, bool trigger_down,
+                                  bool auto_aim, bool auto_enabled, bool authorized);
+
 void SingleDeliveryTrigger_Init(SingleDeliveryTrigger *trigger);
 
 /**

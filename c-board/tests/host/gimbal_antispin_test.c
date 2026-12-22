@@ -88,6 +88,7 @@ static void CheckPassthrough(GimbalAntiSpinResult out, Target t,
     CHECK(SameFloat(out.aim_z_m, t.z));
     CHECK(!out.ekf_reconstructed && !out.spin_active && !out.center_locked);
     CHECK(out.fire_window_ok && out.best_plate_angle_deg == 0.0f);
+    CHECK(out.aim_yaw_rate_deg_s == 0.0f && out.aim_pitch_rate_deg_s == 0.0f);
     if (state != NULL) {
         CHECK(!state->spinning && state->last_target_id == UINT8_MAX);
     }
@@ -168,7 +169,7 @@ static WorldSolution SolveInWorld(Target w, const GimbalAntiSpinConfig *cfg)
     const double t = fmax(0.0, fmin(w.predict_s, cfg->max_predict_s));
     const Vec3 center = {w.x + w.vx * t, w.y + w.vy * t, w.z + w.vz * t};
     WorldSolution out = {.spinning = fabs(w.v_yaw) >= cfg->spin_enter_rad_s};
-    const double phase = w.yaw + (out.spinning ? w.v_yaw * t : 0.0);
+    const double phase = w.yaw + ((out.spinning || fabs(w.v_yaw) >= 0.35) ? w.v_yaw * t : 0.0);
     const double los = atan2(center.y, center.x);
     double best = 4.0;
     double best_radius = w.r1, best_angle = phase, best_height = center.z;
@@ -381,7 +382,7 @@ static void CheckStationaryAndTranslation(void)
     CHECK(Near(out.best_plate_angle_deg, 30.0f));
 
     t.vx = 1.0f; t.vy = 0.5f; t.vz = 0.2f;
-    t.v_yaw = 1.4f; /* Below entry: retain measured phase, predict translation. */
+    t.v_yaw = 0.1f; /* Stationary rotor noise: translate without phase jitter. */
     out = Solve(&state, &cfg, t);
     CheckPoint(out, 4.1f - 0.26f * sqrtf(3.0f) / 2.0f, -0.08f, 0.52f);
     CHECK(out.ekf_reconstructed && !out.spin_active);
@@ -421,12 +422,13 @@ static void CheckStationaryTrackedPlateIdentity(void)
         CHECK(out.ekf_reconstructed && !out.spin_active && !out.center_locked);
         CHECK(out.fire_window_ok && Near(out.best_plate_angle_deg, 48.7f));
 
-        /* Slow translation still leads the tracked plate, with measured yaw
-         * and r1/z retained below the spin entry threshold, including AS 2. */
+        /* Slow translation/turning still leads the SAME tracked plate,
+         * including AS 2 below the spin entry threshold. */
         t.vx = 0.1f; t.vy = 0.05f; t.vz = 0.02f; t.v_yaw = 1.4f;
         out = Solve(&state, &cfg, t);
-        CheckPoint(out, t.x + 0.01f - 0.26f * cosf(t.yaw),
-                   t.y + 0.005f - 0.26f * sinf(t.yaw), 0.502f);
+        const float phase = t.yaw + t.v_yaw * t.predict_s;
+        CheckPoint(out, t.x + 0.01f - 0.26f * cosf(phase),
+                   t.y + 0.005f - 0.26f * sinf(phase), 0.502f);
         CHECK(out.ekf_reconstructed && !out.spin_active && !out.center_locked);
         CHECK(out.fire_window_ok);
     }
@@ -669,8 +671,92 @@ static void CheckClampsAndFallbacks(void)
     CHECK(!state.spinning && state.last_target_id == UINT8_MAX);
 }
 
+/* Analytical d(atan2)/dt, independent of the solver's 10 ms finite difference. */
+static void CheckAngularRates(GimbalAntiSpinResult out, Vec3 position, Vec3 velocity,
+                               double tolerance)
+{
+    const double rho = hypot(position.x, position.y);
+    const double yaw = (position.x * velocity.y - position.y * velocity.x) /
+                        (rho * rho) * 180.0 / acos(-1.0);
+    const double rho_dot = (position.x * velocity.x + position.y * velocity.y) / rho;
+    const double pitch = (position.z * rho_dot - rho * velocity.z) /
+                          (rho * rho + position.z * position.z) * 180.0 / acos(-1.0);
+    if (fabs(out.aim_yaw_rate_deg_s - yaw) >= tolerance ||
+        fabs(out.aim_pitch_rate_deg_s - pitch) >= tolerance) {
+        fprintf(stderr, "rate actual=(%.6f,%.6f) analytical=(%.6f,%.6f) tolerance=%.4f\n",
+            (double)out.aim_yaw_rate_deg_s, (double)out.aim_pitch_rate_deg_s, yaw, pitch, tolerance);
+    }
+    CHECK(fabs(out.aim_yaw_rate_deg_s - yaw) < tolerance);
+    CHECK(fabs(out.aim_pitch_rate_deg_s - pitch) < tolerance);
+}
+
+static void CheckSlowPhaseAndRates(void)
+{
+    const GimbalAntiSpinConfig cfg = DefaultConfig();
+    GimbalAntiSpinState state;
+    GimbalAntiSpin_Reset(&state);
+    Target t = DefaultTarget();
+    t.yaw = 50.0f * pi / 180.0f; t.v_yaw = 0.1f;
+    GimbalAntiSpinResult out = Solve(&state, &cfg, t);
+    CheckPoint(out, t.x - t.r1 * cosf(t.yaw), -t.r1 * sinf(t.yaw), t.z);
+    CHECK(out.aim_yaw_rate_deg_s == 0.0f && out.aim_pitch_rate_deg_s == 0.0f);
+    for (uint8_t mode = 1U; mode <= 2U; ++mode) {
+        t.mode = mode; t.v_yaw = 0.8f;
+        const float a = t.yaw + t.v_yaw * t.predict_s;
+        out = Solve(&state, &cfg, t);
+        CheckPoint(out, t.x - t.r1 * cosf(a), -t.r1 * sinf(a), t.z);
+        CHECK(!out.spin_active && !out.center_locked);
+        CHECK(Near(out.best_plate_angle_deg, a * 180.0f / pi));
+    }
+    /* Translating observed plate, angular-rate noise remains below the deadband. */
+    t = DefaultTarget(); t.predict_s = 0.0f;
+    t.vx = 0.2f; t.vy = 0.3f; t.vz = 0.15f;
+    out = Solve(&state, &cfg, t);
+    CheckAngularRates(out, (Vec3){t.x - t.r1, t.y, t.z},
+                      (Vec3){t.vx, t.vy, t.vz}, 0.03);
+    /* The same translating trajectory under combined RPY tilt. */
+    const Rotation rotation = WorldRotation(30.0, 20.0, 10.0);
+    const Target tilted = GimbalTargetFromWorld(t, 30.0, 20.0f, 10.0f);
+    GimbalAntiSpin_Reset(&state);
+    out = Solve(&state, &cfg, tilted);
+    CheckAngularRates(out,
+        WorldToGimbal(rotation, (Vec3){t.x - t.r1 + t.vx * 0.005,
+                                       t.y + t.vy * 0.005, t.z + t.vz * 0.005}),
+        WorldToGimbal(rotation, (Vec3){t.vx, t.vy, t.vz}), 0.02);
+    /* Rotor plate chasing, including sign of the optical yaw rate. */
+    t = DefaultTarget(); t.predict_s = 0.0f; t.v_yaw = 4.0f;
+    out = Solve(&state, &cfg, t);
+    /* The 10 ms difference is an average rate: compare with the analytical
+     * velocity at its midpoint, on the same plate. */
+    double midpoint_phase = t.yaw + t.v_yaw * 0.005;
+    CheckAngularRates(out,
+        (Vec3){t.x - t.r1 * cos(midpoint_phase), -t.r1 * sin(midpoint_phase), t.z},
+        (Vec3){t.r1 * t.v_yaw * sin(midpoint_phase), -t.r1 * t.v_yaw * cos(midpoint_phase), 0.0}, 0.01);
+    /* A selection boundary at 45 deg must NOT change the differentiated plate. */
+    t.yaw = 44.0f * pi / 180.0f;
+    out = Solve(&state, &cfg, t);
+    midpoint_phase = t.yaw + t.v_yaw * 0.005;
+    CheckAngularRates(out,
+        (Vec3){t.x - t.r1 * cos(midpoint_phase), -t.r1 * sin(midpoint_phase), t.z},
+        (Vec3){t.r1 * t.v_yaw * sin(midpoint_phase), -t.r1 * t.v_yaw * cos(midpoint_phase), 0.0}, 0.01);
+    /* Center lock follows the translating center LOS, independent of rotor rate. */
+    t = DefaultTarget(); t.predict_s = 0.0f; t.v_yaw = 8.0f;
+    t.vy = 0.3f; t.vz = 0.15f;
+    out = Solve(&state, &cfg, t);
+    CHECK(out.center_locked);
+    CheckAngularRates(out, (Vec3){t.x - t.r1, 0.0, t.z},
+        (Vec3){0.0, t.vy * (1.0 - t.r1 / t.x), t.vz}, 0.03);
+    t.vy = 0.0f; t.vz = 0.0f;
+    out = Solve(&state, &cfg, t);
+    CHECK(out.aim_yaw_rate_deg_s == 0.0f && out.aim_pitch_rate_deg_s == 0.0f);
+    t = DefaultTarget(); t.predict_s = 0.0f; t.vy = 100.0f; t.vz = -100.0f;
+    out = Solve(&state, &cfg, t);
+    CHECK(out.aim_yaw_rate_deg_s == 180.0f && out.aim_pitch_rate_deg_s == 180.0f);
+}
+
 int main(void)
 {
+    CheckSlowPhaseAndRates();
     CheckStationaryAndTranslation();
     CheckStationaryTrackedPlateIdentity();
     CheckModerateSpinAndPlateGeometry();

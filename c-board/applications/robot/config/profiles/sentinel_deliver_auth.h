@@ -8,7 +8,8 @@
  * 任一条件不满足则降级。AUTHORIZED 是所有门控均通过的必经之路；
  * DELIVER_ADVICE 只是必要条件之一，不能单独驱动供料。
  *
- * M4 阶段只做诊断，不驱动实际投送（SENTINEL_AUTO_DELIVER_ENABLED=0）。
+ * 编译期默认关闭（SENTINEL_AUTO_DELIVER_ENABLED=0）；AF 1 显式启用后，
+ * 实际连发仍由投送层检查自动瞄准模式、SC 连发档与 SD 扳机。
  */
 
 #ifndef PROFILE_SENTINEL_DELIVER_AUTH_H
