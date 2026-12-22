@@ -44,6 +44,9 @@ void Tracker::init(const Armors::SharedPtr & armors_msg)
   }
 
   initEKF(tracked_armor);
+  // A new target must not inherit confirmation/loss counts from the last one.
+  detect_count_ = 0;
+  lost_count_ = 0;
   RCLCPP_DEBUG(rclcpp::get_logger("armor_tracker"), "Init EKF!");
 
   tracked_id = tracked_armor.number;

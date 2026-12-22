@@ -19,6 +19,52 @@
 
 namespace rm_auto_aim
 {
+namespace
+{
+void RemoveFloorReflections(std::vector<Armor> & armors)
+{
+  if (armors.size() < 2) {
+    return;
+  }
+  std::vector<bool> remove(armors.size(), false);
+  for (size_t i = 0; i < armors.size(); ++i) {
+    const auto & upper = armors[i];
+    const double upper_height = 0.5 * (upper.left_light.length + upper.right_light.length);
+    const double upper_width = std::abs(upper.right_light.center.x - upper.left_light.center.x);
+    if (upper_height <= 0 || upper_width <= 0) {
+      continue;
+    }
+    for (size_t j = 0; j < armors.size(); ++j) {
+      const auto & lower = armors[j];
+      if (lower.left_light.color != upper.left_light.color) {
+        continue;
+      }
+      const double lower_height = 0.5 * (lower.left_light.length + lower.right_light.length);
+      const double lower_width = std::abs(lower.right_light.center.x - lower.left_light.center.x);
+      if (lower_height <= 0 || lower_width <= 0) {
+        continue;
+      }
+      const double max_height = std::max(upper_height, lower_height);
+      const double max_width = std::max(upper_width, lower_width);
+      const double dy = lower.center.y - upper.center.y;
+      const double width_ratio = lower_width / upper_width;
+      if (dy > 0.85 * max_height && dy < 4.5 * max_height &&
+        std::abs(lower.center.x - upper.center.x) < 0.75 * max_width &&
+        width_ratio >= 0.55 && width_ratio <= 1.45 &&
+        (lower.confidence <= upper.confidence || lower.confidence < 0.85f))
+      {
+        remove[j] = true;
+      }
+    }
+  }
+  // Evaluate every pair before erasing so classifier/dedup order cannot change the decision.
+  size_t index = 0;
+  armors.erase(
+    std::remove_if(armors.begin(), armors.end(), [&](const Armor &) { return remove[index++]; }),
+    armors.end());
+}
+}  // namespace
+
 Detector::Detector(
   const int & bin_thres, const int & color, const LightParams & l, const ArmorParams & a)
 : binary_thres(bin_thres), detect_color(color), l(l), a(a)
@@ -73,6 +119,7 @@ std::vector<Armor> Detector::detect(const cv::Mat & input)
       }
       armors_.swap(kept);
     }
+    RemoveFloorReflections(armors_);
   }
 
   return armors_;

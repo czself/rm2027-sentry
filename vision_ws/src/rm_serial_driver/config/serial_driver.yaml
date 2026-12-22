@@ -12,9 +12,9 @@
     parity: none
     stop_bits: "1"
 
-    # 云台姿态 TF：导航树独占 map -> odom -> base_link。
-    # 默认关闭；即使打开也使用独立父帧 gimbal_odom，避免与导航 TF 冲突。
-    publish_odom_tf: false
+    # Stage 2 惯性云台姿态 TF 使用独立父帧 gimbal_odom。
+    # 导航树仍独占 map -> odom -> base_link。
+    publish_odom_tf: true
     odom_frame_id: gimbal_odom
 
     # 0xA6 导航速度帧（与视觉目标帧共用同一串口，50 Hz）

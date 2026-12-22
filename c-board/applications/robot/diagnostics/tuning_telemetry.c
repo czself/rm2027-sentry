@@ -487,6 +487,13 @@ static void TuningTelemetry_ProcessCommand(const char *line)
         (void)Gimbal_SetVisionTargetLeadMs(values[0]);
         return;
     }
+    /* AS <mode>: accept only the exact integer modes before narrowing to u8. */
+    if (ParseOneFloat(line, "AS", &values[0])) {
+        if (values[0] == 0.0f || values[0] == 1.0f || values[0] == 2.0f) {
+            (void)Gimbal_SetVisionAntiSpinMode((uint8_t)values[0]);
+        }
+        return;
+    }
     /* BC <enable> [speed_override_mps [drag_k_per_m]]: omitted values retain
      * their runtime settings. Zero speed selects live referee/fallback speed. */
     if (ParseThreeFloats(line, "BC", values)) {

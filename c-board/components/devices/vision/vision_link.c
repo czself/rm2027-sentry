@@ -190,7 +190,7 @@ void RmVisionLink_Update(uint32_t now_ms,
     telemetry.seq = tx_seq;
     telemetry.pellet_speed = pellet_speed;
     telemetry.yaw = yaw_deg;
-    /* 内部 IMU 符号（抬头为负）转 ROS REP-103（抬头为正）。 */
+    /* 内部 IMU（抬头为负）转历史线上约定（抬头为正）；ROS TF 用 -wire_pitch。 */
     telemetry.pitch = RmVision_PitchImuToWire(pitch_deg);
     telemetry.roll = roll_deg;
 

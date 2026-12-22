@@ -584,13 +584,22 @@
 #define VISION_LATENCY_COMP_MS         0U
 #endif
 
-/* World-angle velocity lead and inter-frame prediction; infantry defaults off.
- * VL 0 disables both fixed/flight-time lead and inter-frame extrapolation. */
+/* Optical world-angle velocity lead and inter-frame prediction; infantry off.
+ * VL 0 disables this angular-lead path. AS prediction is independently gated. */
 #ifndef VISION_TARGET_LEAD_MS
 #define VISION_TARGET_LEAD_MS          0U
 #endif
 #ifndef VISION_LEAD_EXTRAP_ENABLE
 #define VISION_LEAD_EXTRAP_ENABLE      0U
+#endif
+
+/* AS 0/1/2: off / automatic plate selection / spinning center-lock.
+ * Keep off until the vision host supplies TF-aligned EKF rotor-center states. */
+#ifndef VISION_ANTISPIN_MODE
+#define VISION_ANTISPIN_MODE           0U
+#endif
+#if VISION_ANTISPIN_MODE > 2U
+#error "VISION_ANTISPIN_MODE must be 0, 1 or 2"
 #endif
 
 /* [标定] 光轴台架对准保持 0U；实弹比赛设为 1U，或在线 BC 1 [speed [drag_k]]。

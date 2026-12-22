@@ -36,12 +36,6 @@ def generate_launch_description():
                     name='armor_detector',
                     parameters=[node_params],
                     extra_arguments=[{'use_intra_process_comms': True}]
-                ),
-                ComposableNode(
-                    package='image_probe',
-                    plugin='image_probe::ImageProbe',
-                    name='image_probe',
-                    extra_arguments=[{'use_intra_process_comms': True}]
                 )
             ],
             output='both',

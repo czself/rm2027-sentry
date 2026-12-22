@@ -4,16 +4,10 @@
   RM2026 云台描述
 
   与上游的差异：删除了 odom link 与 floating 类型的 gimbal_joint。
-  gimbal_link 现在是 URDF 的根，理由见 RM2026 仓库
-  docs/vision/vision_protocol.md §1.3：
-
-    - 跟踪器 target_frame = gimbal_link，目标直接表达在云台系；
-    - gimbal_link -> camera_link 是固定外参，静态 TF 即可；
-    - 云台转动由该外参自动补偿，跟踪器无需知道云台当前指向。
-    - 不再需要 odom -> gimbal_link 的浮动 TF，跟踪器也就不会随云台
-      转动而改变参考系。
-
-  odom -> gimbal_link 仍由 rm_serial_driver 发布，但只用于 RViz 可视化。
+  gimbal_link 是 URDF 的根；机器人状态发布器只负责相机固定外参。
+  Stage 2 由 rm_serial_driver 根据 IMU 发布 gimbal_odom -> gimbal_link，
+  跟踪器在 gimbal_odom 中运行整车 EKF，补偿云台自身转动。
+  此独立树不使用导航的 odom，也不添加重复的浮动关节。
 -->
 
 <robot name="rm_gimbal"

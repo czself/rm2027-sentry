@@ -1,0 +1,18 @@
+[Unit]
+Description=RoboMaster Auto-Aim Web MJPEG Preview (:8080)
+After=network-online.target auto_aim.service
+Wants=auto_aim.service
+
+[Service]
+Type=simple
+User=myself
+Environment="ROS_DOMAIN_ID=0"
+Environment="ROS_LOCALHOST_ONLY=1"
+ExecStart=/bin/bash -c "source /opt/ros/humble/setup.bash && source /home/myself/ros_ws/install/setup.bash && exec python3 /home/myself/mjpeg_viewer.py"
+Restart=always
+RestartSec=2s
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

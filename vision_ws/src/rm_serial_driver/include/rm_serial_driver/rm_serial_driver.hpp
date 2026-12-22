@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "auto_aim_interfaces/msg/target.hpp"
+#include "rm_serial_driver/target_transform.hpp"
 
 namespace rm_serial_driver
 {
@@ -84,8 +85,15 @@ private:
   // Aimimg point receiving from serial port for visualization
   visualization_msgs::msg::Marker aiming_point_;
 
-  // Broadcast gimbal attitude TF. Navigation owns map -> odom -> base_link;
-  // this stays in a separate parent frame and is disabled by default.
+  // The same CRC-valid attitude drives both TF and target conversion. A snapshot
+  // is copied under the mutex; serial I/O and TF broadcasting never hold it.
+  std::mutex imu_mutex_;
+  tf2::Quaternion q_odom_to_gimbal_{0, 0, 0, 1};
+  double latest_imu_yaw_rad_ = 0;
+  bool have_imu_ = false;
+
+  // Navigation owns map -> odom -> base_link; the inertial gimbal TF uses
+  // its own parent and never publishes a transform into Nav2's odom frame.
   double timestamp_offset_ = 0;
   bool publish_odom_tf_ = false;
   std::string odom_frame_id_ = "gimbal_odom";

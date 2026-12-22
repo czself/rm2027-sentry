@@ -1,8 +1,6 @@
 // Copyright (c) 2022 ChenJun
 // Licensed under the Apache-2.0 License.
 
-#include <tf2/LinearMath/Quaternion.h>
-
 #include <rclcpp/logging.hpp>
 #include <rclcpp/qos.hpp>
 #include <rclcpp/utilities.hpp>
@@ -18,6 +16,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -183,6 +182,18 @@ void RMSerialDriver::receiveData()
         crc16::Verify_CRC16_Check_Sum(reinterpret_cast<const uint8_t *>(&packet), sizeof(packet));
       if (crc_ok) {
 
+        tf2::Quaternion q;
+        const bool valid_imu = TelemetryToOrientation(packet.roll, packet.pitch, packet.yaw, q);
+        if (valid_imu) {
+          std::lock_guard<std::mutex> lock(imu_mutex_);
+          q_odom_to_gimbal_ = q;
+          latest_imu_yaw_rad_ = packet.yaw * kTelemetryDegToRad;
+          have_imu_ = true;
+        } else {
+          RCLCPP_WARN_THROTTLE(
+            get_logger(), *get_clock(), 2000, "Ignoring non-finite IMU telemetry orientation");
+        }
+
         // 与上一帧序号比较，统计丢帧（诊断用）
         if (have_received_packet_) {
           const uint16_t gap =
@@ -209,19 +220,16 @@ void RMSerialDriver::receiveData()
         }
 
         /*
-         * 云台姿态 TF 仅供 RViz 重建云台朝向。
-         * 导航树独占 map -> odom -> base_link；这里默认关闭，并且即使
-         * 打开也使用独立父帧 gimbal_odom，绝不向 odom 广播。
+         * Inertial tracking uses gimbal_odom -> gimbal_link. The quaternion
+         * matches the one used to convert target states back to gimbal_link.
+         * Navigation exclusively owns map -> odom -> base_link.
          */
-        if (publish_odom_tf_) {
+        if (publish_odom_tf_ && valid_imu) {
           geometry_msgs::msg::TransformStamped t;
           timestamp_offset_ = this->get_parameter("timestamp_offset").as_double();
           t.header.stamp = this->now() + rclcpp::Duration::from_seconds(timestamp_offset_);
           t.header.frame_id = odom_frame_id_;
           t.child_frame_id = "gimbal_link";
-          tf2::Quaternion q;
-          constexpr double kDegToRad = 0.017453292519943295;  // pi/180, 遥测 yaw/pitch/roll 为 deg
-          q.setRPY(packet.roll * kDegToRad, packet.pitch * kDegToRad, packet.yaw * kDegToRad);
           t.transform.rotation = tf2::toMsg(q);
           tf_broadcaster_->sendTransform(t);
         }
@@ -273,18 +281,36 @@ void RMSerialDriver::sendData(const auto_aim_interfaces::msg::Target::SharedPtr 
     {"4", 4}, {"5", 5},       {"guard", 6}, {"base", 7}};
 
   try {
+    tf2::Quaternion q{0, 0, 0, 1};
+    bool have_imu;
+    {
+      std::lock_guard<std::mutex> lock(imu_mutex_);
+      q = q_odom_to_gimbal_;
+      have_imu = have_imu_;
+    }
+    tf2::Vector3 position(msg->position.x, msg->position.y, msg->position.z);
+    tf2::Vector3 velocity(msg->velocity.x, msg->velocity.y, msg->velocity.z);
+    double yaw = msg->yaw;
+    const bool coordinates_valid = TransformTargetCoordinates(
+      msg->header.frame_id, odom_frame_id_, have_imu, q, position, velocity, yaw);
+    if (!coordinates_valid && msg->tracking) {
+      RCLCPP_WARN_THROTTLE(
+        get_logger(), *get_clock(), 2000,
+        "Suppressing target in frame '%s': valid IMU/inertial coordinates required",
+        msg->header.frame_id.c_str());
+    }
     SendPacket packet;
-    packet.set_tracking(msg->tracking);
+    packet.set_tracking(msg->tracking && coordinates_valid);
     packet.set_id(id_unit8_map.at(msg->id));
     packet.set_armors_num(msg->armors_num);
     packet.seq = send_seq_++;
-    packet.x = msg->position.x;
-    packet.y = msg->position.y;
-    packet.z = msg->position.z;
-    packet.yaw = msg->yaw;
-    packet.vx = msg->velocity.x;
-    packet.vy = msg->velocity.y;
-    packet.vz = msg->velocity.z;
+    packet.x = position.x();
+    packet.y = position.y();
+    packet.z = position.z();
+    packet.yaw = yaw;
+    packet.vx = velocity.x();
+    packet.vy = velocity.y();
+    packet.vz = velocity.z();
     packet.v_yaw = msg->v_yaw;
     packet.r1 = msg->radius_1;
     packet.r2 = msg->radius_2;
@@ -444,6 +470,9 @@ void RMSerialDriver::getParams()
 
   publish_odom_tf_ = declare_parameter<bool>("publish_odom_tf", false);
   odom_frame_id_ = declare_parameter<std::string>("odom_frame_id", "gimbal_odom");
+  if (odom_frame_id_ != "gimbal_odom") {
+    throw std::invalid_argument("odom_frame_id must be gimbal_odom; Nav2 owns odom");
+  }
 
   nav_cmd_topic_ = declare_parameter<std::string>("nav_cmd_topic", "/cmd_vel");
   nav_rate_hz_ = declare_parameter<double>("nav_rate_hz", 50.0);
@@ -469,6 +498,10 @@ void RMSerialDriver::reopenPort()
    * 保证设备恢复后自动接上，不需要人工重启节点。
    */
   std::lock_guard<std::mutex> lock(reopen_mutex_);
+  {
+    std::lock_guard<std::mutex> imu_lock(imu_mutex_);
+    have_imu_ = false;
+  }
   RCLCPP_WARN(get_logger(), "Serial port lost; waiting for it to come back");
 
   for (uint32_t attempt = 0; rclcpp::ok(); ++attempt) {

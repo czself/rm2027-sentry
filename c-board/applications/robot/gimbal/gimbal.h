@@ -128,10 +128,17 @@ bool Gimbal_SetVisionLatencyMs(float delay_ms);
 bool Gimbal_GetVisionLatencyMs(float *delay_ms);
 
 /** Target world-angle velocity lead (VL, 0..150 ms; not persisted).
- *  Zero disables fixed lead, flight-time lead and inter-frame extrapolation.
+ *  Zero disables optical angular lead and inter-frame extrapolation.
+ *  Independently enabled AS prediction can still use ballistic flight time.
  *  Updates invalidate the latched reference without sampling the frame again. */
 bool Gimbal_SetVisionTargetLeadMs(float lead_ms);
 bool Gimbal_GetVisionTargetLeadMs(float *lead_ms);
+
+/** AS 0/1/2: disabled / automatic plate selection / spinning center-lock.
+ *  Off by default until host TF and EKF rotor-center output are configured.
+ *  Updates reset anti-spin hysteresis and invalidate the visual reference. */
+bool Gimbal_SetVisionAntiSpinMode(uint8_t mode);
+bool Gimbal_GetVisionAntiSpinMode(uint8_t *mode);
 
 /** Online projectile elevation compensation (BC command; not persisted).
  *  Disabled by default for optical alignment. speed_override_mps=0 uses the

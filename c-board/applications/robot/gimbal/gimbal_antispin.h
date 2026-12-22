@@ -1,0 +1,254 @@
+#ifndef ROBOT_GIMBAL_ANTISPIN_H
+#define ROBOT_GIMBAL_ANTISPIN_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <math.h>
+
+#include "gimbal_units.h"
+
+typedef struct {
+    float spin_enter_rad_s;
+    float spin_exit_rad_s;
+    float center_lock_rad_s;
+    float max_predict_s;
+    float min_radius_m;
+    float max_radius_m;
+    float fire_window_deg;
+} GimbalAntiSpinConfig;
+
+typedef struct {
+    bool spinning;
+    uint8_t last_target_id;
+} GimbalAntiSpinState;
+
+typedef struct {
+    float aim_x_m;
+    float aim_y_m;
+    float aim_z_m;
+    /* True for every valid center-to-plate solve, including stationary targets.
+     * The caller must suppress optical angular lead whenever this is true. */
+    bool ekf_reconstructed;
+    bool spin_active;
+    bool center_locked;
+    bool fire_window_ok;
+    float best_plate_angle_deg;
+} GimbalAntiSpinResult;
+
+static inline void GimbalAntiSpin_Reset(GimbalAntiSpinState *state)
+{
+    if (state != NULL) {
+        state->spinning = false;
+        state->last_target_id = UINT8_MAX;
+    }
+}
+
+static inline bool GimbalAntiSpin_ConfigValid(const GimbalAntiSpinConfig *cfg)
+{
+    return cfg != NULL &&
+           Gimbal_FloatIsFinite(cfg->spin_enter_rad_s) &&
+           Gimbal_FloatIsFinite(cfg->spin_exit_rad_s) &&
+           Gimbal_FloatIsFinite(cfg->center_lock_rad_s) &&
+           Gimbal_FloatIsFinite(cfg->max_predict_s) &&
+           Gimbal_FloatIsFinite(cfg->min_radius_m) &&
+           Gimbal_FloatIsFinite(cfg->max_radius_m) &&
+           Gimbal_FloatIsFinite(cfg->fire_window_deg) &&
+           cfg->spin_enter_rad_s > 0.0f && cfg->spin_exit_rad_s >= 0.0f &&
+           cfg->spin_exit_rad_s < cfg->spin_enter_rad_s &&
+           cfg->center_lock_rad_s >= cfg->spin_enter_rad_s &&
+           cfg->max_predict_s >= 0.0f && cfg->min_radius_m > 0.0f &&
+           cfg->max_radius_m >= cfg->min_radius_m &&
+           cfg->fire_window_deg >= 0.0f && cfg->fire_window_deg <= 180.0f;
+}
+
+/**
+ * Choose a predicted plate from a target center in gimbal_link.
+ * mode 0: disabled; 1: selected plate, or front face at high spin; 2: front face
+ * whenever spinning. Valid non-spinning targets reconstruct only the observed
+ * plate (i=0) with linear prediction; disabled/invalid targets pass through unchanged.
+ * Only center lock gates fire_window_ok by rotor phase. It is geometric advice,
+ * not an output authorization.
+ *
+ * The wire center and velocity are in tilted gimbal_link, while r1/r2/dz and
+ * v_yaw describe a gravity-level rotor. INS pitch/roll are ROS FLU fixed-axis
+ * angles in degrees (pitch nose-down positive, i.e. -wire_pitch). Remove tilt
+ * with Ry(pitch)Rx(roll), solve in the yaw-aligned level frame, then restore
+ * gimbal_link coordinates with the inverse rotation. The wire yaw is the XY
+ * projection of a level rotor normal, so recover its level phase before use.
+ * Reject pitch/roll at or beyond 85 degrees, where that recovery is ill-conditioned.
+ */
+static inline void GimbalAntiSpin_Solve(
+    GimbalAntiSpinState *state, const GimbalAntiSpinConfig *cfg,
+    uint8_t mode, uint8_t target_id, uint8_t panels_num,
+    float x, float y, float z, float yaw_rad,
+    float vx, float vy, float vz, float v_yaw_rad_s,
+    float r1, float r2, float dz, float predict_s,
+    float gimbal_pitch_deg, float gimbal_roll_deg,
+    GimbalAntiSpinResult *out)
+{
+    const float two_pi = 6.28318530717958647693f;
+    const float rad_to_deg = 57.29577951308232f;
+    const float deg_to_rad = 0.01745329251994329577f;
+    float t;
+    float xc, yc, zc;
+    float yaw_p;
+    float los;
+    float best_abs = 4.0f; /* Wrapped angular distance never exceeds pi. */
+    float best_diff = 0.0f;
+    float best_x = x, best_y = y, best_z = z, best_radius = r1;
+
+    if (out == NULL) {
+        GimbalAntiSpin_Reset(state);
+        return;
+    }
+    *out = (GimbalAntiSpinResult){
+        .aim_x_m = x, .aim_y_m = y, .aim_z_m = z,
+        .ekf_reconstructed = false, .spin_active = false, .center_locked = false,
+        .fire_window_ok = true, .best_plate_angle_deg = 0.0f,
+    };
+    if (state == NULL || !GimbalAntiSpin_ConfigValid(cfg) || mode == 0U || mode > 2U ||
+        panels_num < 2U || panels_num > 4U ||
+        !Gimbal_FloatIsFinite(x) || !Gimbal_FloatIsFinite(y) ||
+        !Gimbal_FloatIsFinite(z) || !Gimbal_FloatIsFinite(yaw_rad) ||
+        !Gimbal_FloatIsFinite(vx) || !Gimbal_FloatIsFinite(vy) ||
+        !Gimbal_FloatIsFinite(vz) || !Gimbal_FloatIsFinite(v_yaw_rad_s) ||
+        !Gimbal_FloatIsFinite(r1) || !Gimbal_FloatIsFinite(r2) ||
+        !Gimbal_FloatIsFinite(dz) || !Gimbal_FloatIsFinite(predict_s) ||
+        !Gimbal_FloatIsFinite(gimbal_pitch_deg) ||
+        !Gimbal_FloatIsFinite(gimbal_roll_deg) ||
+        fabsf(gimbal_pitch_deg) >= 85.0f || fabsf(gimbal_roll_deg) >= 85.0f ||
+        r1 < cfg->min_radius_m || r1 > cfg->max_radius_m) {
+        GimbalAntiSpin_Reset(state);
+        return;
+    }
+    const float cp = cosf(gimbal_pitch_deg * deg_to_rad);
+    const float sp = sinf(gimbal_pitch_deg * deg_to_rad);
+    const float cr = cosf(gimbal_roll_deg * deg_to_rad);
+    const float sr = sinf(gimbal_roll_deg * deg_to_rad);
+    /* T = Ry(pitch)Rx(roll). Heights and radii must stay in this level
+     * frame, including each alternate plate's dz and high-spin front face. */
+    const float center_y_roll = cr * y - sr * z;
+    const float center_z_roll = sr * y + cr * z;
+    const float center_x_level = cp * x + sp * center_z_roll;
+    const float center_z_level = -sp * x + cp * center_z_roll;
+    const float velocity_y_roll = cr * vy - sr * vz;
+    const float velocity_z_roll = sr * vy + cr * vz;
+    const float velocity_x_level = cp * vx + sp * velocity_z_roll;
+    const float velocity_z_level = -sp * vx + cp * velocity_z_roll;
+    const float center_distance = hypotf(center_x_level, center_y_roll);
+    if (!Gimbal_FloatIsFinite(center_y_roll) || !Gimbal_FloatIsFinite(center_z_roll) ||
+        !Gimbal_FloatIsFinite(center_x_level) || !Gimbal_FloatIsFinite(center_z_level) ||
+        !Gimbal_FloatIsFinite(velocity_y_roll) || !Gimbal_FloatIsFinite(velocity_z_roll) ||
+        !Gimbal_FloatIsFinite(velocity_x_level) || !Gimbal_FloatIsFinite(velocity_z_level) ||
+        !Gimbal_FloatIsFinite(center_distance) || center_distance <= 0.1f) {
+        GimbalAntiSpin_Reset(state);
+        return;
+    }
+
+    float level_yaw = yaw_rad;
+    if (gimbal_pitch_deg != 0.0f || gimbal_roll_deg != 0.0f) {
+        /* For a level normal u=(cos(a),sin(a),0), T^-1 gives
+         * gx=cp*cos(a), gy=cr*sin(a)+sr*sp*cos(a).
+         * Invert the projected wire azimuth beta=atan2(gy,gx):
+         * (cos(beta)*cr, sin(beta)*cp-cos(beta)*sp*sr) is parallel to u.
+         * cp/cr are positive inside the attitude guard, preserving direction. */
+        const float cb = cosf(yaw_rad);
+        const float sb = sinf(yaw_rad);
+        const float ux = cb * cr;
+        const float uy = sb * cp - cb * sp * sr;
+        const float horizontal_norm_sq = ux * ux + uy * uy;
+        if (!Gimbal_FloatIsFinite(ux) || !Gimbal_FloatIsFinite(uy) ||
+            !Gimbal_FloatIsFinite(horizontal_norm_sq)) {
+            GimbalAntiSpin_Reset(state);
+            return;
+        }
+        /* Retain measured yaw if the recovered projection degenerates. */
+        if (horizontal_norm_sq > 1e-12f) {
+            level_yaw = atan2f(uy, ux);
+        }
+    }
+
+    if (state->last_target_id != target_id) {
+        state->spinning = false;
+        state->last_target_id = target_id;
+    }
+    const float spin_rate = fabsf(v_yaw_rad_s);
+    if (state->spinning) {
+        if (spin_rate < cfg->spin_exit_rad_s) {
+            state->spinning = false;
+        }
+    } else if (spin_rate >= cfg->spin_enter_rad_s) {
+        state->spinning = true;
+    }
+    t = predict_s < 0.0f ? 0.0f :
+        predict_s > cfg->max_predict_s ? cfg->max_predict_s : predict_s;
+    xc = center_x_level + velocity_x_level * t;
+    yc = center_y_roll + velocity_y_roll * t;
+    zc = center_z_level + velocity_z_level * t;
+    /* Below the spin hysteresis band, retain measured plate phase while
+     * predicting translation. The incoming point is still the robot center. */
+    yaw_p = level_yaw + (state->spinning ? v_yaw_rad_s * t : 0.0f);
+    const float predicted_distance = hypotf(xc, yc);
+    if (!Gimbal_FloatIsFinite(xc) || !Gimbal_FloatIsFinite(yc) ||
+        !Gimbal_FloatIsFinite(zc) || !Gimbal_FloatIsFinite(yaw_p) ||
+        !Gimbal_FloatIsFinite(predicted_distance) || predicted_distance <= 0.1f) {
+        GimbalAntiSpin_Reset(state);
+        return;
+    }
+    yaw_p = fmodf(yaw_p, two_pi);
+    los = atan2f(yc, xc);
+    /* Only a spinning target may switch to unobserved rotor plates. */
+    const uint8_t plates_to_check = state->spinning ? panels_num : 1U;
+    for (uint8_t i = 0U; i < plates_to_check; i++) {
+        const bool alternate = panels_num == 4U && (i & 1U) != 0U;
+        const bool r2_valid = r2 >= cfg->min_radius_m && r2 <= cfg->max_radius_m;
+        const float radius = alternate && r2_valid ? r2 : r1;
+        const float plate_z = alternate ? zc + dz : zc;
+        const float angle = yaw_p + (float)i * (two_pi / (float)panels_num);
+        const float plate_x = xc - radius * cosf(angle);
+        const float plate_y = yc - radius * sinf(angle);
+        const float diff = remainderf(angle - los, two_pi);
+        if (!Gimbal_FloatIsFinite(plate_x) || !Gimbal_FloatIsFinite(plate_y) ||
+            !Gimbal_FloatIsFinite(plate_z) || !Gimbal_FloatIsFinite(diff)) {
+            GimbalAntiSpin_Reset(state);
+            return;
+        }
+        if (fabsf(diff) < best_abs) {
+            best_abs = fabsf(diff);
+            best_diff = diff;
+            best_x = plate_x;
+            best_y = plate_y;
+            best_z = plate_z;
+            best_radius = radius;
+        }
+    }
+
+    const bool center_locked = state->spinning &&
+        (mode == 2U || spin_rate >= cfg->center_lock_rad_s);
+    const float aim_x_level = center_locked ? xc - best_radius * cosf(los) : best_x;
+    const float aim_y_level = center_locked ? yc - best_radius * sinf(los) : best_y;
+    /* T^-1 = Rx(-roll)Ry(-pitch), returning the selected 3D plate point to
+     * gimbal_link only after all gravity-level geometry has been applied. */
+    const float aim_x = cp * aim_x_level - sp * best_z;
+    const float aim_z_pitch = sp * aim_x_level + cp * best_z;
+    const float aim_y = cr * aim_y_level + sr * aim_z_pitch;
+    const float aim_z = -sr * aim_y_level + cr * aim_z_pitch;
+    if (!Gimbal_FloatIsFinite(aim_x_level) || !Gimbal_FloatIsFinite(aim_y_level) ||
+        !Gimbal_FloatIsFinite(aim_x) || !Gimbal_FloatIsFinite(aim_z_pitch) ||
+        !Gimbal_FloatIsFinite(aim_y) || !Gimbal_FloatIsFinite(aim_z)) {
+        GimbalAntiSpin_Reset(state);
+        return;
+    }
+    out->aim_x_m = aim_x;
+    out->aim_y_m = aim_y;
+    out->aim_z_m = aim_z;
+    out->ekf_reconstructed = true;
+    out->spin_active = state->spinning;
+    out->center_locked = center_locked;
+    out->best_plate_angle_deg = best_diff * rad_to_deg;
+    out->fire_window_ok = !center_locked ||
+        fabsf(out->best_plate_angle_deg) <= cfg->fire_window_deg;
+}
+
+#endif /* ROBOT_GIMBAL_ANTISPIN_H */

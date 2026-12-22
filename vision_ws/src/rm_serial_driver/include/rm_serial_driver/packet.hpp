@@ -44,7 +44,7 @@ struct ReceivePacket
   uint8_t bullet_speed = 0;  // m/s
   uint8_t reserved = 0;      // 下位机保证写 0
   float yaw = 0;             // deg, 云台 IMU 累计角
-  float pitch = 0;           // deg, ROS REP-103（抬头为正）
+  float pitch = 0;           // deg, wire elevation: nose-up positive; negate for tf2 RPY
   float roll = 0;            // deg
   uint16_t checksum = 0;
 
@@ -65,7 +65,7 @@ struct ReceivePacket
 /**
  * @brief 上位机 -> 下位机的目标帧
  *
- * 位置/速度处于**云台系**（跟踪器 target_frame 必须为 gimbal_link）。
+ * 位置/速度处于**云台系**（惯性系 tracker 输出由串口驱动转换为 gimbal_link）。
  * 因为 gimbal_link 随云台转动，下位机把 (x, y, z) 当作"相对当前指向的
  * 方位"使用，而不是世界系绝对坐标。
  */

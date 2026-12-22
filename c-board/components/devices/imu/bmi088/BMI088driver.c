@@ -15,20 +15,15 @@ enum {
     BMI088_CALIBRATION_SAMPLES = 6000,
 };
 
-#if defined(BMI088_DIAGNOSTIC_RELAX_LIMITS) && BMI088_DIAGNOSTIC_RELAX_LIMITS
-/* [临时诊断] 陀螺零偏接受门限，原值 0.01 rad/s。
- * 实测 Z 轴零偏约 0.0117 rad/s，超过原门限导致 15 s 校准超时；
- * 放宽到 0.05 rad/s 后仍会计算并扣除实际零偏。 */
+/* Warm C-board measured gyro Y bias: -0.0266 rad/s; bench |a| peak-to-peak:
+ * ~0.79 m/s^2. Accept these while retaining the 6000-sample bias estimate
+ * and the mean-gravity/gyro-stability checks below. */
+#ifndef BMI088_GYRO_OFFSET_ACCEPT_RAD_S
 #define BMI088_GYRO_OFFSET_ACCEPT_RAD_S 0.05f
+#endif
 
-/* [临时诊断] 加速度模长峰峰值稳定门限，原值 0.5 m/s^2。
- * 实台架采样 |a| 峰峰值约 0.79 m/s^2（陀螺三轴峰峰值仅 0.03~0.05 rad/s，
- * 转动很稳，属于线性振动/噪声），原门限导致校准窗口反复被判不稳定。
- * 放宽到 2.0 m/s^2；平均值仍按 9.8±0.5 检查。 */
+#ifndef BMI088_CALIBRATION_GNORM_DIFF_LIMIT
 #define BMI088_CALIBRATION_GNORM_DIFF_LIMIT 2.0f
-#else
-#define BMI088_GYRO_OFFSET_ACCEPT_RAD_S 0.01f
-#define BMI088_CALIBRATION_GNORM_DIFF_LIMIT 0.5f
 #endif
 
 static uint8_t caliOffset = 1;

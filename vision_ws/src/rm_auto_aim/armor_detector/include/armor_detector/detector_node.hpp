@@ -18,6 +18,7 @@
 #include <visualization_msgs/msg/marker_array.hpp>
 
 // STD
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -75,6 +76,8 @@ private:
 
   // Debug information
   bool debug_;
+  int64_t debug_image_decimation_ = 4;
+  uint64_t debug_frame_counter_ = 0;
   std::shared_ptr<rclcpp::ParameterEventHandler> debug_param_sub_;
   std::shared_ptr<rclcpp::ParameterCallbackHandle> debug_cb_handle_;
   rclcpp::Publisher<auto_aim_interfaces::msg::DebugLights>::SharedPtr lights_data_pub_;

@@ -138,8 +138,8 @@
 #define YAW_SPEED_KI                   15.0f
 #define YAW_SPEED_KD                   0.0f
 
-/* 2026-12-16 提高 Yaw 加速力矩；PID + 基座前馈合计仍受 30000 命令预算限制。 */
-#define YAW_SPEED_MAX_OUT              22000.0f
+/* Yaw PID 25000 + 基座旋转前馈余量 5000 <= 30000；新上限待刷写后台架复验。 */
+#define YAW_SPEED_MAX_OUT              25000.0f
 
 /* 2026-12-16 无雷达 PG -15.0 实测止于 -13.40°、电流 +11234：
  * 抬头软限位收紧至 -13.0°，留 0.40° 机械余量，避免顶限位堵转。 */
@@ -154,14 +154,20 @@
 #define VISION_TARGET_LEAD_MS          45U
 #define VISION_LEAD_EXTRAP_ENABLE      1U
 
+/* Stage 2: gimbal_odom TF + aim_at_armor_center=false 同步启用；AS 可在线切换。 */
+#ifndef VISION_ANTISPIN_MODE
+#define VISION_ANTISPIN_MODE           1U
+#endif
+
 /* 2026-12-15 Sentry C 板在云台上水平旋转 180° 重装：在 INS 层绕 Z 轴转回 180° */
 #define INS_MOUNT_YAW_DEG              180.0f
 
 /* 2026-12-15 实测使用蓝方灯条目标板（0=红方 1=蓝方） */
 #define ROBOT_RIVAL_COLOR              1U
 
-/* 60 Hz 相机下视觉端到端延迟补偿默认值 (ms)，无雷达+提速后实测 30ms 最干净 */
-#define VISION_LATENCY_COMP_MS         30U
+/* 120 Hz Stage-2 Y+10 实测：VD 5 -> 24 ms，超调 1.57 -> 0.16 deg，
+ * 稳定时间 360 -> 240 ms；补偿 IMU/目标闭环总延迟，VD 可在线调整。 */
+#define VISION_LATENCY_COMP_MS         24U
 
 /* [派生] Sentry 云台 Yaw 运动范围 = 无限旋转（无硬限位） */
 /* 标准车的 GIMBAL_YAW_MAX_SPEED_DEG_S 等沿用默认值 */

@@ -233,6 +233,10 @@ void ArmorTrackerNode::armorsCallback(const auto_aim_interfaces::msg::Armors::Sh
     info_msg.yaw = tracker_->measurement(3);
     info_pub_->publish(info_msg);
 
+    // Whole-robot predictions bridge brief detector blinks in an inertial frame.
+    // With lost_time_thres=0.08, the existing frame-count timeout publishes at
+    // most 9 missed frames at a steady 120 Hz (75 ms); frame 10 becomes LOST.
+    // A moving gimbal_link or a stale observed armor position cannot do this.
     const bool allow_temp_lost_publish =
       !aim_at_armor_center_ && target_frame_ != "gimbal_link";
     if (tracker_->tracker_state == Tracker::DETECTING) {

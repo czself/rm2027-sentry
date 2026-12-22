@@ -22,6 +22,7 @@
 #include "gimbal_limits.h"
 #include "gimbal_units.h"
 #include "gimbal_lead.h"
+#include "gimbal_antispin.h"
 #include "robot_types.h"
 #include "rm_critical.h"
 #include "rm_time.h"
@@ -95,6 +96,16 @@ static bool vision_ballistic_comp_enable = (VISION_BALLISTIC_COMP_ENABLE != 0U);
 static float vision_ballistic_speed_override_mps = 0.0f;
 static float vision_ballistic_drag_k = VISION_BALLISTIC_AIR_DRAG_K;
 static float vision_target_lead_ms = (float)VISION_TARGET_LEAD_MS;
+static uint8_t vision_antispin_mode = VISION_ANTISPIN_MODE;
+static const GimbalAntiSpinConfig vision_antispin_config = {
+    .spin_enter_rad_s = 1.5f, .spin_exit_rad_s = 1.0f,
+    .center_lock_rad_s = 2.5f, .max_predict_s = 0.35f,
+    .min_radius_m = 0.12f, .max_radius_m = 0.50f,
+    .fire_window_deg = 18.0f,
+};
+static GimbalAntiSpinState vision_antispin_state;
+static bool vision_abs_antispin_reconstructed = false;
+static bool vision_antispin_fire_window_ok = true;
 /* All reference-changing commands share one revision. */
 static uint32_t vision_ref_config_version = 0U;
 static const GimbalTargetLeadConfig vision_lead_config = {
@@ -111,6 +122,7 @@ static uint16_t vision_lead_sample_seq = 0U;
 static uint32_t vision_frame_received_ms = 0U;
 static float vision_frame_base_yaw_deg = 0.0f;
 static float vision_frame_base_pitch_deg = 0.0f;
+static float vision_frame_base_roll_deg = 0.0f;
 static uint32_t vision_abs_ref_ms = 0U;
 static bool vision_fast_yaw_active = false;
 static bool vision_fast_pitch_active = false;
@@ -121,6 +133,9 @@ static uint32_t vision_fast_last_ms = 0U;
 static void ResetVisionLead(void)
 {
     GimbalTargetLead_Reset(&vision_lead_state);
+    GimbalAntiSpin_Reset(&vision_antispin_state);
+    vision_abs_antispin_reconstructed = false;
+    vision_antispin_fire_window_ok = true;
     vision_lead_have_seq = false;
     vision_lead_last_target_id = RM_VISION_TARGET_COUNT;
     vision_abs_ref_valid = false;
@@ -129,13 +144,15 @@ static void ResetVisionLead(void)
 }
 #endif
 
-/* 200 Hz (5 ms) IMU attitude history buffer (32 samples = 160 ms depth) for
- * aligning delayed vision target frames back to capture-time gimbal attitude. */
+/* 200 Hz (5 ms) IMU attitude history buffer (32 samples = 160 ms depth).
+ * All three angles are sampled/interpolated together to align received targets
+ * with the attitude at their configured transport delay. */
 #define GIMBAL_IMU_HISTORY_CAP 32U
 typedef struct {
     uint32_t timestamp_ms;
     float yaw_deg;
     float pitch_deg;
+    float roll_deg;
 } GimbalImuHistorySample;
 
 static GimbalImuHistorySample imu_history[GIMBAL_IMU_HISTORY_CAP];
@@ -466,7 +483,7 @@ static void UpdateYawBaseRateFeedforward(bool imu_available,
             raw_base_rate_rad_s * (1.0f - YAW_BASE_RATE_FF_LPF);
     }
     /* Reserve the full PID budget before allocating feedforward headroom:
-     * sentinel 22000 + 8000 <= 30000; infantry retains 15000 + 10000. */
+     * sentinel 25000 + 5000 <= 30000; infantry retains 15000 + 10000. */
     yaw_current_ff = Gimbal_BaseRateCurrentFeedforward(
         yaw_base_rate_estimate_rad_s,
         YAW_BASE_RATE_CURRENT_FF_K,
@@ -693,7 +710,8 @@ bool Gimbal_Init(void)
 static void RefineVisionMotorReferences(uint32_t now_ms, const attitude_t *attitude)
 {
     RmCriticalState state = RmCritical_Enter();
-    if (!vision_abs_ref_valid || vision_target_lead_ms <= 0.0f ||
+    if (!vision_abs_ref_valid ||
+        (vision_target_lead_ms <= 0.0f && !vision_abs_antispin_reconstructed) ||
         gimbal_enabled == 0U || (!vision_fast_yaw_active && !vision_fast_pitch_active)) {
         RmCritical_Exit(state);
         return;
@@ -701,9 +719,11 @@ static void RefineVisionMotorReferences(uint32_t now_ms, const attitude_t *attit
 
     float age_s = fminf((float)(uint32_t)(now_ms - vision_abs_ref_ms) * 0.001f,
                         vision_lead_config.max_extrap_s);
-    float yaw_extrap, pitch_extrap;
-    GimbalTargetLead_ComputeOffsetDeg(&vision_lead_state, &vision_lead_config,
-                                      age_s, &yaw_extrap, &pitch_extrap);
+    float yaw_extrap = 0.0f, pitch_extrap = 0.0f;
+    if (!vision_abs_antispin_reconstructed) {
+        GimbalTargetLead_ComputeOffsetDeg(&vision_lead_state, &vision_lead_config,
+                                          age_s, &yaw_extrap, &pitch_extrap);
+    }
     float dt_s = fminf((float)(uint32_t)(now_ms - vision_fast_last_ms) * 0.001f,
                        (float)MAIN_LOOP_PERIOD_MS * 0.001f);
     vision_fast_last_ms = now_ms;
@@ -753,6 +773,8 @@ void Gimbal_MotorStep(void)
         imu_history[imu_history_head].timestamp_ms = now_ms;
         imu_history[imu_history_head].yaw_deg = attitude.YawTotalAngle;
         imu_history[imu_history_head].pitch_deg = attitude.Pitch;
+        imu_history[imu_history_head].roll_deg =
+            Gimbal_FloatIsFinite(attitude.Roll) ? attitude.Roll : 0.0f;
         imu_history_head = (imu_history_head + 1U) % GIMBAL_IMU_HISTORY_CAP;
         if (imu_history_count < GIMBAL_IMU_HISTORY_CAP) {
             imu_history_count++;
@@ -767,7 +789,8 @@ void Gimbal_MotorStep(void)
 #if VISION_ENABLE
 static bool LookupImuAttitudeAt(uint32_t target_ms,
                                 float *yaw_deg,
-                                float *pitch_deg)
+                                float *pitch_deg,
+                                float *roll_deg)
 {
     GimbalImuHistorySample copy[GIMBAL_IMU_HISTORY_CAP];
     RmCriticalState state;
@@ -775,7 +798,7 @@ static bool LookupImuAttitudeAt(uint32_t target_ms,
     uint32_t count;
     uint32_t oldest;
 
-    if (yaw_deg == NULL || pitch_deg == NULL) {
+    if (yaw_deg == NULL || pitch_deg == NULL || roll_deg == NULL) {
         return false;
     }
 
@@ -795,6 +818,7 @@ static bool LookupImuAttitudeAt(uint32_t target_ms,
     if ((int32_t)(target_ms - copy[oldest].timestamp_ms) <= 0) {
         *yaw_deg = copy[oldest].yaw_deg;
         *pitch_deg = copy[oldest].pitch_deg;
+        *roll_deg = copy[oldest].roll_deg;
         return true;
     }
 
@@ -818,6 +842,8 @@ static bool LookupImuAttitudeAt(uint32_t target_ms,
                        alpha * (copy[idx1].yaw_deg - copy[idx0].yaw_deg);
             *pitch_deg = copy[idx0].pitch_deg +
                          alpha * (copy[idx1].pitch_deg - copy[idx0].pitch_deg);
+            *roll_deg = copy[idx0].roll_deg +
+                        alpha * (copy[idx1].roll_deg - copy[idx0].roll_deg);
             return true;
         }
     }
@@ -827,6 +853,7 @@ static bool LookupImuAttitudeAt(uint32_t target_ms,
             (head + GIMBAL_IMU_HISTORY_CAP - 1U) % GIMBAL_IMU_HISTORY_CAP;
         *yaw_deg = copy[newest].yaw_deg;
         *pitch_deg = copy[newest].pitch_deg;
+        *roll_deg = copy[newest].roll_deg;
     }
     return true;
 }
@@ -1092,6 +1119,8 @@ void Gimbal_Update(Input_Data_t *input)
                 RmCriticalState delay_state = RmCritical_Enter();
                 float delay_ms = vision_latency_comp_ms;
                 float lead_ms = vision_target_lead_ms;
+                uint8_t antispin_mode = vision_antispin_mode;
+                GimbalAntiSpinState antispin_state = vision_antispin_state;
                 bool ballistic_enabled = vision_ballistic_comp_enable;
                 float ballistic_speed = vision_ballistic_speed_override_mps;
                 float ballistic_drag_k = vision_ballistic_drag_k;
@@ -1106,18 +1135,24 @@ void Gimbal_Update(Input_Data_t *input)
                 uint32_t frame_ms = new_frame ? now_ms : vision_frame_received_ms;
                 float frame_yaw = new_frame ? attitude.YawTotalAngle : vision_frame_base_yaw_deg;
                 float frame_pitch = new_frame ? attitude.Pitch : vision_frame_base_pitch_deg;
+                float frame_roll = new_frame
+                    ? (Gimbal_FloatIsFinite(attitude.Roll) ? attitude.Roll : 0.0f)
+                    : vision_frame_base_roll_deg;
                 RmCritical_Exit(delay_state);
 
                 float base_yaw_deg = frame_yaw;
                 float base_pitch_deg = frame_pitch;
+                float base_roll_deg = frame_roll;
                 if (delay_ms > 0.0f || !new_frame) {
                     uint32_t capture_ms = frame_ms - (uint32_t)(delay_ms + 0.5f);
                     float hist_yaw = base_yaw_deg;
                     float hist_pitch = base_pitch_deg;
+                    float hist_roll = base_roll_deg;
                     if (LookupImuAttitudeAt(capture_ms, &hist_yaw,
-                                            &hist_pitch)) {
+                                            &hist_pitch, &hist_roll)) {
                         base_yaw_deg = hist_yaw;
                         base_pitch_deg = hist_pitch;
+                        base_roll_deg = hist_roll;
                     }
                 }
 
@@ -1139,6 +1174,7 @@ void Gimbal_Update(Input_Data_t *input)
                 float yaw_ref_deg = raw_yaw_deg;
                 float pitch_ref_deg = raw_pitch_deg;
                 float flight_time_s = 0.0f;
+                GimbalBallisticSolution solution = {0};
 
                 if (ballistic_enabled) {
                     if (ballistic_speed == 0.0f) {
@@ -1149,21 +1185,54 @@ void Gimbal_Update(Input_Data_t *input)
                         ballistic_speed = VISION_BALLISTIC_DEFAULT_SPEED_MPS;
 #endif
                     }
-                    GimbalBallisticSolution solution = Gimbal_BallisticSolve(
+                    solution = Gimbal_BallisticSolve(
                         target.x, target.y, target.z, base_pitch_deg,
                         ballistic_speed, ballistic_drag_k,
                         VISION_BALLISTIC_MAX_COMP_DEG);
-                    pitch_ref_deg += solution.comp_deg;
                     flight_time_s = solution.flight_time_s;
                 }
 
-                float yaw_lead, pitch_lead;
-                float total_lead_s = lead_ms > 0.0f
-                    ? lead_ms * 0.001f + flight_time_s : 0.0f;
-                GimbalTargetLead_ComputeOffsetDeg(&lead_state, &vision_lead_config,
-                                                  total_lead_s, &yaw_lead, &pitch_lead);
-                yaw_ref_deg += yaw_lead;
-                pitch_ref_deg += pitch_lead;
+                GimbalAntiSpinResult antispin_result = {
+                    .aim_x_m = target.x, .aim_y_m = target.y, .aim_z_m = target.z,
+                    .fire_window_ok = true,
+                };
+                if (antispin_mode != 0U) {
+                    float predict_s = lead_ms * 0.001f + flight_time_s;
+                    GimbalAntiSpin_Solve(&antispin_state, &vision_antispin_config,
+                        antispin_mode, target_id, RmVisionTarget_GetPanelsNum(&target),
+                        target.x, target.y, target.z, target.yaw,
+                        target.vx, target.vy, target.vz, target.v_yaw,
+                        target.r1, target.r2, target.dz, predict_s,
+                        base_pitch_deg, base_roll_deg, &antispin_result);
+                }
+                if (antispin_result.ekf_reconstructed) {
+                    /* All EKF center reconstructions include translation prediction;
+                     * spinning targets also include rotor phase at impact.
+                     * Never add optical angular lead to this prediction. */
+                    yaw_ref_deg = Gimbal_TargetYawReferenceDeg(base_yaw_deg,
+                        antispin_result.aim_x_m, antispin_result.aim_y_m);
+                    pitch_ref_deg = base_pitch_deg + Gimbal_TargetPitchReferenceDeg(
+                        antispin_result.aim_x_m, antispin_result.aim_y_m,
+                        antispin_result.aim_z_m, VISION_MIN_HORIZONTAL_DIST_M);
+                    if (ballistic_enabled) {
+                        solution = Gimbal_BallisticSolve(
+                            antispin_result.aim_x_m, antispin_result.aim_y_m,
+                            antispin_result.aim_z_m, base_pitch_deg,
+                            ballistic_speed, ballistic_drag_k, VISION_BALLISTIC_MAX_COMP_DEG);
+                    }
+                }
+                /* Preserve the legacy optical path's compensation-before-lead
+                 * order while solving gravity at the selected point in AS. */
+                pitch_ref_deg += solution.comp_deg;
+                if (!antispin_result.ekf_reconstructed) {
+                    float yaw_lead, pitch_lead;
+                    float total_lead_s = lead_ms > 0.0f
+                        ? lead_ms * 0.001f + flight_time_s : 0.0f;
+                    GimbalTargetLead_ComputeOffsetDeg(&lead_state, &vision_lead_config,
+                                                      total_lead_s, &yaw_lead, &pitch_lead);
+                    yaw_ref_deg += yaw_lead;
+                    pitch_ref_deg += pitch_lead;
+                }
 
                 /* 视觉中心跟随 trim：让相机光轴（红圈）落在目标板中心。 */
                 yaw_ref_deg += yaw_trim;
@@ -1176,12 +1245,16 @@ void Gimbal_Update(Input_Data_t *input)
                      * invalidation overwritten by a reference using old values. */
                     if (ref_version == vision_ref_config_version) {
                         vision_lead_state = lead_state;
+                        vision_antispin_state = antispin_state;
+                        vision_abs_antispin_reconstructed = antispin_result.ekf_reconstructed;
+                        vision_antispin_fire_window_ok = antispin_result.fire_window_ok;
                         vision_lead_last_target_id = target_id;
                         vision_lead_have_seq = true;
                         vision_lead_sample_seq = target.seq;
                         vision_frame_received_ms = frame_ms;
                         vision_frame_base_yaw_deg = frame_yaw;
                         vision_frame_base_pitch_deg = frame_pitch;
+                        vision_frame_base_roll_deg = frame_roll;
                         vision_abs_yaw_ref_deg = yaw_ref_deg;
                         vision_abs_pitch_ref_deg = pitch_ref_deg;
                         vision_abs_ref_seq = target.seq;
@@ -1197,7 +1270,7 @@ void Gimbal_Update(Input_Data_t *input)
                 float pitch_aim_deg = vision_abs_pitch_ref_deg;
 #if VISION_LEAD_EXTRAP_ENABLE
                 RmCriticalState lead_guard = RmCritical_Enter();
-                if (vision_target_lead_ms > 0.0f) {
+                if (vision_target_lead_ms > 0.0f && !vision_abs_antispin_reconstructed) {
                     float age_s = fminf((float)(uint32_t)(now_ms - vision_abs_ref_ms) * 0.001f,
                                        vision_lead_config.max_extrap_s);
                     float extrap_y, extrap_p;
@@ -1314,7 +1387,8 @@ void Gimbal_Update(Input_Data_t *input)
             fa_input.target_valid     = target_ready;
             fa_input.target_fresh     = true;
             fa_input.target_deliver_advice =
-                (target.flags & RM_VISION_TARGET_FLAG_DELIVER_ADVICE) != 0U;
+                (target.flags & RM_VISION_TARGET_FLAG_DELIVER_ADVICE) != 0U &&
+                (!vision_abs_antispin_reconstructed || vision_antispin_fire_window_ok);
             fa_input.target_stable    =
                 !sentinel_hold_active
                 && (sentinel_policy_state.last_reject_reason
@@ -1425,7 +1499,7 @@ void Gimbal_Update(Input_Data_t *input)
     {
         RmCriticalState ref_state = RmCritical_Enter();
         bool active = vision_held != 0U && vision_abs_ref_valid &&
-                      vision_target_lead_ms > 0.0f;
+                      (vision_target_lead_ms > 0.0f || vision_abs_antispin_reconstructed);
         vision_fast_yaw_active = active && yaw_outer_loop == ANGLE_LOOP &&
             !bench_yaw_ref_valid && input->yaw_control_active == 0U &&
             VISION_YAW_FOLLOW_ENABLE != 0U;
@@ -1887,7 +1961,7 @@ bool Gimbal_SetYawSpeedPid(float kp, float ki, float kd)
     PIDInstance *pid;
 
     if (motor_yaw == NULL ||
-        !PitchPidGainsValid(kp, ki, kd, 200.0f, 200.0f, 100.0f)) {
+        !PitchPidGainsValid(kp, ki, kd, 400.0f, 200.0f, 100.0f)) {
         return false;
     }
 
@@ -1899,6 +1973,43 @@ bool Gimbal_SetYawSpeedPid(float kp, float ki, float kd)
     PIDReset(pid);
     RmCritical_Exit(state);
     return true;
+}
+
+bool Gimbal_SetVisionAntiSpinMode(uint8_t mode)
+{
+#if VISION_ENABLE
+    if (mode > 2U) {
+        return false;
+    }
+    RmCriticalState state = RmCritical_Enter();
+    vision_antispin_mode = mode;
+    GimbalAntiSpin_Reset(&vision_antispin_state);
+    vision_abs_antispin_reconstructed = false;
+    vision_antispin_fire_window_ok = true;
+    vision_ref_config_version++;
+    vision_abs_ref_valid = false;
+    RmCritical_Exit(state);
+    return true;
+#else
+    (void)mode;
+    return false;
+#endif
+}
+
+bool Gimbal_GetVisionAntiSpinMode(uint8_t *mode)
+{
+#if VISION_ENABLE
+    if (mode == NULL) {
+        return false;
+    }
+    RmCriticalState state = RmCritical_Enter();
+    *mode = vision_antispin_mode;
+    RmCritical_Exit(state);
+    return true;
+#else
+    (void)mode;
+    return false;
+#endif
 }
 
 bool Gimbal_SetVisionTargetLeadMs(float lead_ms)

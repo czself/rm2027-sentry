@@ -67,6 +67,8 @@ ArmorDetectorNode::ArmorDetectorNode(const rclcpp::NodeOptions & options)
 
   // Debug Publishers
   debug_ = this->declare_parameter("debug", false);
+  debug_image_decimation_ = std::max<int64_t>(
+    1, this->declare_parameter<int64_t>("debug_image_decimation", 4));
   if (debug_) {
     createDebugPublishers();
   }
@@ -92,7 +94,7 @@ ArmorDetectorNode::ArmorDetectorNode(const rclcpp::NodeOptions & options)
     });
 
   img_sub_ = this->create_subscription<sensor_msgs::msg::Image>(
-    "/image_raw", rclcpp::SensorDataQoS(),
+    "/image_raw", rclcpp::SensorDataQoS().keep_last(1),
     std::bind(&ArmorDetectorNode::imageCallback, this, std::placeholders::_1));
 }
 
@@ -240,9 +242,6 @@ std::vector<Armor> ArmorDetectorNode::detectArmors(
 
   // Publish debug info
   if (debug_) {
-    binary_img_pub_.publish(
-      cv_bridge::CvImage(img_msg->header, "mono8", detector_->binary_img).toImageMsg());
-
     // Sort lights and armors data by x coordinate
     std::sort(
       detector_->debug_lights.data.begin(), detector_->debug_lights.data.end(),
@@ -254,60 +253,68 @@ std::vector<Armor> ArmorDetectorNode::detectArmors(
     lights_data_pub_->publish(detector_->debug_lights);
     armors_data_pub_->publish(detector_->debug_armors);
 
-    if (!armors.empty()) {
-      auto all_num_img = detector_->getAllNumbersImage();
-      number_img_pub_.publish(
-        *cv_bridge::CvImage(img_msg->header, "mono8", all_num_img).toImageMsg());
-    }
+    // Keep numeric diagnostics at camera rate; only render/encode preview frames.
+    debug_image_decimation_ = std::max<int64_t>(
+      1, get_parameter("debug_image_decimation").as_int());
+    if ((debug_frame_counter_++ % debug_image_decimation_) == 0) {
+      binary_img_pub_.publish(
+        cv_bridge::CvImage(img_msg->header, "mono8", detector_->binary_img).toImageMsg());
 
-    detector_->drawResults(img);
-    // Draw camera center (red circle)
-    cv::circle(img, cam_center_, 5, cv::Scalar(255, 0, 0), 2);
-    // Draw gimbal_link +X aim crosshair (yellow +) at target distance
-    if (!gimbal_to_cam_tf_ready_ && tf2_buffer_ != nullptr && !img_msg->header.frame_id.empty()) {
-      try {
-        gimbal_to_cam_tf_ = tf2_buffer_->lookupTransform(
-          img_msg->header.frame_id, "gimbal_link", tf2::TimePointZero);
-        gimbal_to_cam_tf_ready_ = true;
-      } catch (const tf2::TransformException &) {
+      if (!armors.empty()) {
+        auto all_num_img = detector_->getAllNumbersImage();
+        number_img_pub_.publish(
+          *cv_bridge::CvImage(img_msg->header, "mono8", all_num_img).toImageMsg());
       }
-    }
-    if (gimbal_to_cam_tf_ready_ && cam_info_ != nullptr) {
-      geometry_msgs::msg::PointStamped p_gimbal, p_cam;
-      p_gimbal.point.x = static_cast<double>(last_target_dist_m_);
-      p_gimbal.point.y = 0.0;
-      p_gimbal.point.z = 0.0;
-      tf2::doTransform(p_gimbal, p_cam, gimbal_to_cam_tf_);
-      if (p_cam.point.z > 0.1) {
-        std::vector<cv::Point3d> obj_pts = {
-          cv::Point3d(p_cam.point.x, p_cam.point.y, p_cam.point.z)};
-        cv::Mat rvec = cv::Mat::zeros(3, 1, CV_64F);
-        cv::Mat tvec = cv::Mat::zeros(3, 1, CV_64F);
-        cv::Mat K(3, 3, CV_64F, const_cast<double *>(cam_info_->k.data()));
-        cv::Mat D(1, static_cast<int>(cam_info_->d.size()), CV_64F,
-                  const_cast<double *>(cam_info_->d.data()));
-        std::vector<cv::Point2d> img_pts;
-        cv::projectPoints(obj_pts, rvec, tvec, K, D, img_pts);
-        if (!img_pts.empty()) {
-          const int u = static_cast<int>(std::lround(img_pts[0].x));
-          const int v = static_cast<int>(std::lround(img_pts[0].y));
-          if (u >= 0 && u < img.cols && v >= 0 && v < img.rows) {
-            const cv::Scalar yellow(255, 255, 0);
-            cv::line(img, cv::Point(u - 18, v), cv::Point(u - 5, v), yellow, 2);
-            cv::line(img, cv::Point(u + 5, v), cv::Point(u + 18, v), yellow, 2);
-            cv::line(img, cv::Point(u, v - 18), cv::Point(u, v - 5), yellow, 2);
-            cv::line(img, cv::Point(u, v + 5), cv::Point(u, v + 18), yellow, 2);
+
+      detector_->drawResults(img);
+      // Draw camera center (red circle)
+      cv::circle(img, cam_center_, 5, cv::Scalar(255, 0, 0), 2);
+      // Draw gimbal_link +X aim crosshair (yellow +) at target distance
+      if (!gimbal_to_cam_tf_ready_ && tf2_buffer_ != nullptr && !img_msg->header.frame_id.empty()) {
+        try {
+          gimbal_to_cam_tf_ = tf2_buffer_->lookupTransform(
+            img_msg->header.frame_id, "gimbal_link", tf2::TimePointZero);
+          gimbal_to_cam_tf_ready_ = true;
+        } catch (const tf2::TransformException &) {
+        }
+      }
+      if (gimbal_to_cam_tf_ready_ && cam_info_ != nullptr) {
+        geometry_msgs::msg::PointStamped p_gimbal, p_cam;
+        p_gimbal.point.x = static_cast<double>(last_target_dist_m_);
+        p_gimbal.point.y = 0.0;
+        p_gimbal.point.z = 0.0;
+        tf2::doTransform(p_gimbal, p_cam, gimbal_to_cam_tf_);
+        if (p_cam.point.z > 0.1) {
+          std::vector<cv::Point3d> obj_pts = {
+            cv::Point3d(p_cam.point.x, p_cam.point.y, p_cam.point.z)};
+          cv::Mat rvec = cv::Mat::zeros(3, 1, CV_64F);
+          cv::Mat tvec = cv::Mat::zeros(3, 1, CV_64F);
+          cv::Mat K(3, 3, CV_64F, const_cast<double *>(cam_info_->k.data()));
+          cv::Mat D(1, static_cast<int>(cam_info_->d.size()), CV_64F,
+                    const_cast<double *>(cam_info_->d.data()));
+          std::vector<cv::Point2d> img_pts;
+          cv::projectPoints(obj_pts, rvec, tvec, K, D, img_pts);
+          if (!img_pts.empty()) {
+            const int u = static_cast<int>(std::lround(img_pts[0].x));
+            const int v = static_cast<int>(std::lround(img_pts[0].y));
+            if (u >= 0 && u < img.cols && v >= 0 && v < img.rows) {
+              const cv::Scalar yellow(255, 255, 0);
+              cv::line(img, cv::Point(u - 18, v), cv::Point(u - 5, v), yellow, 2);
+              cv::line(img, cv::Point(u + 5, v), cv::Point(u + 18, v), yellow, 2);
+              cv::line(img, cv::Point(u, v - 18), cv::Point(u, v - 5), yellow, 2);
+              cv::line(img, cv::Point(u, v + 5), cv::Point(u, v + 18), yellow, 2);
+            }
           }
         }
       }
+      // Draw latency
+      std::stringstream latency_ss;
+      latency_ss << "Latency: " << std::fixed << std::setprecision(2) << latency << "ms";
+      auto latency_s = latency_ss.str();
+      cv::putText(
+        img, latency_s, cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 255, 0), 2);
+      result_img_pub_.publish(cv_bridge::CvImage(img_msg->header, "rgb8", img).toImageMsg());
     }
-    // Draw latency
-    std::stringstream latency_ss;
-    latency_ss << "Latency: " << std::fixed << std::setprecision(2) << latency << "ms";
-    auto latency_s = latency_ss.str();
-    cv::putText(
-      img, latency_s, cv::Point(10, 30), cv::FONT_HERSHEY_SIMPLEX, 1.0, cv::Scalar(0, 255, 0), 2);
-    result_img_pub_.publish(cv_bridge::CvImage(img_msg->header, "rgb8", img).toImageMsg());
   }
 
   return armors;
