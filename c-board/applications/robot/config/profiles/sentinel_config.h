@@ -68,13 +68,14 @@
  * 硬件就绪后改为 1。 */
 #define SENTINEL_REQUIRE_REFEREE 0U
 
-/* [派生] 无裁判时的回退投送体初速 (m/s)，M3-M4 过渡期使用 */
-#define SENTINEL_FALLBACK_PELLET_SPEED_MPS 15.0f
+/* [标定] 7000 rpm 首轮试射的 3 m 等效弹速：物理估计 19.4 m/s、原点修正估计
+ * 21.2 m/s 之间暂取 20.5 m/s；无有效裁判弹速时使用，待实弹复验。 */
+#define SENTINEL_FALLBACK_PELLET_SPEED_MPS 20.5f
 
-/* 光轴台架验收保持 0U；实弹比赛设为 1U，或在线 BC 1 [speed [drag_k]]。
+/* 实弹试射默认开启，无需在线命令；BC 0 可关闭，BC 1 [speed [drag_k]] 可调整。
  * 不指定在线弹速时优先使用有效裁判弹速，否则使用上述回退值。 */
 #ifndef VISION_BALLISTIC_COMP_ENABLE
-#define VISION_BALLISTIC_COMP_ENABLE   0U
+#define VISION_BALLISTIC_COMP_ENABLE   1U
 #endif
 #ifndef VISION_BALLISTIC_DEFAULT_SPEED_MPS
 #define VISION_BALLISTIC_DEFAULT_SPEED_MPS SENTINEL_FALLBACK_PELLET_SPEED_MPS

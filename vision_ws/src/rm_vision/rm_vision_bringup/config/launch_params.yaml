@@ -1,13 +1,12 @@
 camera: hik
 
-# 云台 -> 相机 安装外参，直接决定自瞄精度，必须实车标定。
-# rpy 必须是 0 0 0：camera_optical_joint 自身的 -pi/2,0,-pi/2 已完成
-# "相机朝 +X 前方"的换算，这里再加 pi 会让光轴指向 -X（朝后），
-# tracker 输出的目标位置会左右镜像。
-# 名字不用 odom：父坐标系是 gimbal_link（见 rm_gimbal_description/urdf）。
+# gimbal_link -> camera_link 安装外参：xyz 单位 m，rpy 单位 rad。
+# camera_optical_joint 已用 -pi/2,0,-pi/2 完成光学坐标转换，此处仅描述安装偏移。
+# 基于 d=9.5 cm 机械间隙、相机在图传后 4 cm 与四发实弹录像的起始标定；
+# 待最终 PT/YT 零位校准及实弹复验，父坐标系始终为 gimbal_link。
 gimbal2camera:
-  xyz: "\"0.1246 -0.0248 -0.0229\""
-  rpy: "\"-0.049895 -0.022480 0.027927\""
+  xyz: "\"0.0846 0.0043 0.1205\""
+  rpy: "\"-0.049895 -0.032919 0.001694\""
 
 detector_log_level: INFO
 tracker_log_level:  INFO
