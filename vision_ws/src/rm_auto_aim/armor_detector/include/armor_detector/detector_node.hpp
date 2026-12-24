@@ -65,6 +65,8 @@ private:
   cv::Point2f cam_center_;
   std::shared_ptr<sensor_msgs::msg::CameraInfo> cam_info_;
   std::unique_ptr<PnPSolver> pnp_solver_;
+  bool use_ba_yaw_opt_ = true;
+  std::string odom_frame_id_ = "gimbal_odom";
   std::shared_ptr<tf2_ros::Buffer> tf2_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf2_listener_;
   geometry_msgs::msg::TransformStamped gimbal_to_cam_tf_;

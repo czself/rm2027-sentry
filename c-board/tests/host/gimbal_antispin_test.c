@@ -754,8 +754,51 @@ static void CheckSlowPhaseAndRates(void)
     CHECK(out.aim_yaw_rate_deg_s == 180.0f && out.aim_pitch_rate_deg_s == 180.0f);
 }
 
+static void CheckCoupledBallistics(void)
+{
+    const GimbalAntiSpinConfig cfg = DefaultConfig();
+    GimbalAntiSpinRequest r = {.mode=2U, .target_id=3U, .panels_num=4U,
+        .x=4.0f, .z=0.1f, .vx=2.0f, .v_yaw=8.0f, .r1=0.26f, .r2=0.26f,
+        .lead_s=0.065f};
+    GimbalAntiSpinBallistics b = {.enabled=false, .speed_mps=25.0f,
+        .drag_k=0.0f, .max_comp_deg=15.0f, .mech_delay_s=0.035f};
+    GimbalAntiSpinState optical, coupled;
+    GimbalAntiSpin_Reset(&optical); GimbalAntiSpin_Reset(&coupled);
+    GimbalAntiSpinResult direct, result;
+    GimbalAntiSpin_Solve(&optical, &cfg, r.mode, r.target_id, r.panels_num,
+        r.x,r.y,r.z,r.yaw,r.vx,r.vy,r.vz,r.v_yaw,r.r1,r.r2,r.dz,
+        r.lead_s,r.pitch_deg,r.roll_deg,&direct);
+    GimbalBallisticSolution solution = GimbalAntiSpin_SolveWithBallistics(&coupled,&cfg,&r,&b,&result);
+    CheckPoint(result,direct.aim_x_m,direct.aim_y_m,direct.aim_z_m);
+    CHECK(result.aim_yaw_rate_deg_s == direct.aim_yaw_rate_deg_s);
+    CHECK(result.aim_pitch_rate_deg_s == direct.aim_pitch_rate_deg_s);
+    CHECK(solution.comp_deg == 0.0f && solution.flight_time_s == 0.0f);
+    CHECK(coupled.spinning == optical.spinning && coupled.last_target_id == optical.last_target_id);
+    /* BC0 ignores mechanical delay completely. */
+    b.mech_delay_s = 10.0f;
+    GimbalAntiSpin_Reset(&coupled);
+    GimbalAntiSpin_SolveWithBallistics(&coupled,&cfg,&r,&b,&result);
+    CheckPoint(result,direct.aim_x_m,direct.aim_y_m,direct.aim_z_m);
+    b.enabled = true; b.mech_delay_s = 0.035f;
+    GimbalAntiSpin_Reset(&coupled);
+    solution=GimbalAntiSpin_SolveWithBallistics(&coupled,&cfg,&r,&b,&result);
+    CHECK(result.center_locked && coupled.spinning && coupled.last_target_id == r.target_id);
+    CHECK(solution.flight_time_s > 0.0f);
+    /* Two updates should approach the physical interception fixed point. */
+    float expected_x=r.x+r.vx*(r.lead_s+solution.flight_time_s+b.mech_delay_s)-r.r1;
+    CHECK(fabsf(result.aim_x_m-expected_x) < 0.005f);
+    GimbalBallisticSolution final = Gimbal_BallisticSolve(result.aim_x_m,result.aim_y_m,
+        result.aim_z_m,r.pitch_deg,b.speed_mps,b.drag_k,b.max_comp_deg);
+    CHECK(solution.comp_deg == final.comp_deg && solution.flight_time_s == final.flight_time_s);
+    float mechanical_x=result.aim_x_m;
+    b.mech_delay_s=0.0f; GimbalAntiSpin_Reset(&coupled);
+    GimbalAntiSpin_SolveWithBallistics(&coupled,&cfg,&r,&b,&result);
+    CHECK(mechanical_x-result.aim_x_m > 0.065f);
+}
+
 int main(void)
 {
+    CheckCoupledBallistics();
     CheckSlowPhaseAndRates();
     CheckStationaryAndTranslation();
     CheckStationaryTrackedPlateIdentity();

@@ -32,6 +32,9 @@ void TuningTelemetry_RxDrain(TuningTelemetryRx *rx,
 /** Parse only AF <0|1>, allowing surrounding argument whitespace. */
 bool TuningTelemetry_ParseAutoFireCommand(const char *line, bool *enabled);
 
+/** VF <finite gain>, range [0,2], with no heap/stdio parser dependencies. */
+bool TuningTelemetry_ParseVisionSpeedFfCommand(const char *line, float *gain);
+
 /** Initialize the dedicated tuning UART without enabling generic logs. */
 bool TuningTelemetry_Init(void);
 

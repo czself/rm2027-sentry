@@ -152,6 +152,10 @@
 
 /* 世界系目标角速度前瞻；VL 0 可在线关闭全部速度前瞻与帧间外推。 */
 #define VISION_TARGET_LEAD_MS          65U
+/* VF <0..2>: target angular speed into the speed PID reference. */
+#define VISION_SPEED_FF_GAIN           1.0f
+/* Loader-to-muzzle delay; applied only while ballistic compensation is on. */
+#define VISION_FIRE_MECH_DELAY_MS      35U
 #define VISION_LEAD_EXTRAP_ENABLE      1U
 
 /* Stage 2: gimbal_odom TF + aim_at_armor_center=false 同步启用；AS 可在线切换。 */

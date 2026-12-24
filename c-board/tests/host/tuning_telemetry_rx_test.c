@@ -175,8 +175,27 @@ static void TestAutoFireCommand(void)
     CHECK(TuningTelemetry_ParseAutoFireCommand(lines[1], &enabled) && !enabled);
 }
 
+static void TestVisionSpeedFfCommand(void)
+{
+    float gain = -1.0f;
+    CHECK(TuningTelemetry_ParseVisionSpeedFfCommand("VF 0", &gain) && gain == 0.0f);
+    CHECK(TuningTelemetry_ParseVisionSpeedFfCommand("VF 1", &gain) && gain == 1.0f);
+    CHECK(TuningTelemetry_ParseVisionSpeedFfCommand("VF 2", &gain) && gain == 2.0f);
+    CHECK(TuningTelemetry_ParseVisionSpeedFfCommand("VF 0.75 \t", &gain) && gain == 0.75f);
+    const char *invalid[] = {"", "V", "VF", "VF1", "VF -0.1", "VF 2.01", "VF NaN",
+        "VF inf", "VF 3e38", "VF 1 extra", "VF 0 1", "AF 1"};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        gain = 0.5f;
+        CHECK(!TuningTelemetry_ParseVisionSpeedFfCommand(invalid[i], &gain));
+        CHECK(gain == 0.5f);
+    }
+    CHECK(!TuningTelemetry_ParseVisionSpeedFfCommand(NULL, &gain));
+    CHECK(!TuningTelemetry_ParseVisionSpeedFfCommand("VF 1", NULL));
+}
+
 int main(void)
 {
+    TestVisionSpeedFfCommand();
     TestAutoFireCommand();
     TestLines();
     TestLineLimits();

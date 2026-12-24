@@ -116,6 +116,10 @@ typedef struct {
  * 接口
  *============================================================================*/
 
+/** Geometric half-window in degrees; invalid input returns a finite bound. */
+float SentinelFireAuth_AdaptiveErrorLimitDeg(float distance_m, float half_width_m,
+                                             float min_deg, float max_deg);
+
 void SentinelFireAuth_Init(SentinelFireAuthState *state);
 
 SentinelFireAuthLevel SentinelFireAuth_Evaluate(

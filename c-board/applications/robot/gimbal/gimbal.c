@@ -96,6 +96,8 @@ static bool vision_ballistic_comp_enable = (VISION_BALLISTIC_COMP_ENABLE != 0U);
 static float vision_ballistic_speed_override_mps = 0.0f;
 static float vision_ballistic_drag_k = VISION_BALLISTIC_AIR_DRAG_K;
 static float vision_target_lead_ms = (float)VISION_TARGET_LEAD_MS;
+static float vision_speed_ff_gain = VISION_SPEED_FF_GAIN;
+static float vision_abs_target_distance_m = 0.0f;
 static uint8_t vision_antispin_mode = VISION_ANTISPIN_MODE;
 static const GimbalAntiSpinConfig vision_antispin_config = {
     .spin_enter_rad_s = 1.5f, .spin_exit_rad_s = 1.0f,
@@ -158,6 +160,7 @@ static void ResetVisionLead(void)
     vision_lead_have_seq = false;
     vision_lead_last_target_id = RM_VISION_TARGET_COUNT;
     vision_abs_ref_valid = false;
+    vision_abs_target_distance_m = 0.0f;
     vision_fast_yaw_active = false;
     vision_fast_pitch_active = false;
 }
@@ -313,6 +316,37 @@ static void RequestPitchPidReset(uint8_t mask)
     pitch_pid_reset_request |= mask & DJI_MOTOR_PID_RESET_ALL;
 }
 
+/* Rates already use motor feedback signs: yaw CCW+, pitch nose-down+.
+ * DJI adds this value to the speed PID reference; do not negate it. */
+static float VisionSpeedFeedforward(bool yaw_axis, Closeloop_Type_e outer_loop,
+                                     Motor_Working_Type_e working_state)
+{
+    float speed_ff = 0.0f;
+#if VISION_ENABLE
+    RmCriticalState guard = RmCritical_Enter();
+    bool active = vision_held != 0U && vision_abs_ref_valid &&
+        outer_loop == ANGLE_LOOP && working_state == MOTOR_ENALBED &&
+        (yaw_axis ? (vision_fast_yaw_active && !bench_yaw_ref_valid)
+                  : (vision_fast_pitch_active && !bench_pitch_ref_valid));
+    float rate = 0.0f;
+    if (active && vision_abs_antispin_reconstructed) {
+        rate = yaw_axis ? vision_abs_antispin_yaw_rate_deg_s
+                        : vision_abs_antispin_pitch_rate_deg_s;
+    } else if (active && vision_lead_state.vel_valid &&
+               GimbalTargetLead_StateFinite(&vision_lead_state)) {
+        rate = yaw_axis ? vision_lead_state.vel_yaw_deg_s : vision_lead_state.vel_pitch_deg_s;
+    }
+    if (active && Gimbal_FloatIsFinite(rate)) {
+        speed_ff = GimbalTargetLead_Clamp(rate * vision_speed_ff_gain,
+                                         yaw_axis ? 180.0f : 120.0f);
+    }
+    RmCritical_Exit(guard);
+#else
+    (void)yaw_axis; (void)outer_loop; (void)working_state;
+#endif
+    return speed_ff;
+}
+
 static bool PublishYawCommand(Closeloop_Type_e outer_loop,
                               float reference,
                               Motor_Working_Type_e working_state,
@@ -329,6 +363,8 @@ static bool PublishYawCommand(Closeloop_Type_e outer_loop,
         imu_available ? OTHER_FEED : MOTOR_FEED;
     command.settings.outer_loop_type = outer_loop;
     command.reference = reference;
+    command.speed_feedforward = VisionSpeedFeedforward(true, outer_loop, working_state);
+    command.external_input_mask |= DJI_MOTOR_EXTERNAL_SPEED_FF;
     command.current_feedforward = yaw_current_ff;
     command.external_input_mask |= DJI_MOTOR_EXTERNAL_CURRENT_FF;
     command.working_state = working_state;
@@ -357,6 +393,8 @@ static bool PublishPitchCommand(Closeloop_Type_e outer_loop,
         imu_available ? OTHER_FEED : MOTOR_FEED;
     command.settings.outer_loop_type = outer_loop;
     command.reference = reference;
+    command.speed_feedforward = VisionSpeedFeedforward(false, outer_loop, working_state);
+    command.external_input_mask |= DJI_MOTOR_EXTERNAL_SPEED_FF;
     command.current_feedforward = pitch_current_ff;
     command.external_input_mask |= DJI_MOTOR_EXTERNAL_CURRENT_FF;
     command.working_state = working_state;
@@ -621,7 +659,7 @@ bool Gimbal_Init(void)
             .speed_unit = MOTOR_SPEED_DEG_PER_SEC,
             .outer_loop_type = ANGLE_LOOP,
             .close_loop_type = ANGLE_LOOP | SPEED_LOOP,
-            .feedforward_flag = CURRENT_FEEDFORWARD,
+            .feedforward_flag = CURRENT_FEEDFORWARD | SPEED_FEEDFORWARD,
             .motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
         },
     };
@@ -662,7 +700,7 @@ bool Gimbal_Init(void)
             .speed_unit = MOTOR_SPEED_DEG_PER_SEC,
             .outer_loop_type = ANGLE_LOOP,
             .close_loop_type = ANGLE_LOOP | SPEED_LOOP,
-            .feedforward_flag = CURRENT_FEEDFORWARD,
+            .feedforward_flag = CURRENT_FEEDFORWARD | SPEED_FEEDFORWARD,
             .motor_reverse_flag = MOTOR_DIRECTION_NORMAL,
             .feedback_reverse_flag = PITCH_MOTOR_OUTPUT_REVERSED
                                          ? FEEDBACK_DIRECTION_REVERSE
@@ -1202,11 +1240,6 @@ void Gimbal_Update(Input_Data_t *input)
                         ballistic_speed = VISION_BALLISTIC_DEFAULT_SPEED_MPS;
 #endif
                     }
-                    solution = Gimbal_BallisticSolve(
-                        target.x, target.y, target.z, base_pitch_deg,
-                        ballistic_speed, ballistic_drag_k,
-                        VISION_BALLISTIC_MAX_COMP_DEG);
-                    flight_time_s = solution.flight_time_s;
                 }
 
                 GimbalAntiSpinResult antispin_result = {
@@ -1214,14 +1247,28 @@ void Gimbal_Update(Input_Data_t *input)
                     .fire_window_ok = true,
                 };
                 if (antispin_mode != 0U) {
-                    float predict_s = lead_ms * 0.001f + flight_time_s;
-                    GimbalAntiSpin_Solve(&antispin_state, &vision_antispin_config,
-                        antispin_mode, target_id, RmVisionTarget_GetPanelsNum(&target),
-                        target.x, target.y, target.z, target.yaw,
-                        target.vx, target.vy, target.vz, target.v_yaw,
-                        target.r1, target.r2, target.dz, predict_s,
-                        base_pitch_deg, base_roll_deg, &antispin_result);
+                    const GimbalAntiSpinRequest request = {
+                        .mode = antispin_mode, .target_id = target_id,
+                        .panels_num = RmVisionTarget_GetPanelsNum(&target),
+                        .x = target.x, .y = target.y, .z = target.z, .yaw = target.yaw,
+                        .vx = target.vx, .vy = target.vy, .vz = target.vz,
+                        .v_yaw = target.v_yaw, .r1 = target.r1, .r2 = target.r2, .dz = target.dz,
+                        .lead_s = lead_ms * 0.001f, .pitch_deg = base_pitch_deg,
+                        .roll_deg = base_roll_deg,
+                    };
+                    const GimbalAntiSpinBallistics ballistics = {
+                        .enabled = ballistic_enabled, .speed_mps = ballistic_speed,
+                        .drag_k = ballistic_drag_k, .max_comp_deg = VISION_BALLISTIC_MAX_COMP_DEG,
+                        .mech_delay_s = (float)VISION_FIRE_MECH_DELAY_MS * 0.001f,
+                    };
+                    solution = GimbalAntiSpin_SolveWithBallistics(&antispin_state,
+                        &vision_antispin_config, &request, &ballistics, &antispin_result);
+                } else if (ballistic_enabled) {
+                    solution = Gimbal_BallisticSolve(target.x, target.y, target.z,
+                        base_pitch_deg, ballistic_speed, ballistic_drag_k,
+                        VISION_BALLISTIC_MAX_COMP_DEG);
                 }
+                flight_time_s = solution.flight_time_s;
                 if (antispin_result.ekf_reconstructed) {
                     /* All EKF center reconstructions include translation prediction;
                      * spinning targets also include rotor phase at impact.
@@ -1231,12 +1278,6 @@ void Gimbal_Update(Input_Data_t *input)
                     pitch_ref_deg = base_pitch_deg + Gimbal_TargetPitchReferenceDeg(
                         antispin_result.aim_x_m, antispin_result.aim_y_m,
                         antispin_result.aim_z_m, VISION_MIN_HORIZONTAL_DIST_M);
-                    if (ballistic_enabled) {
-                        solution = Gimbal_BallisticSolve(
-                            antispin_result.aim_x_m, antispin_result.aim_y_m,
-                            antispin_result.aim_z_m, base_pitch_deg,
-                            ballistic_speed, ballistic_drag_k, VISION_BALLISTIC_MAX_COMP_DEG);
-                    }
                 }
                 /* Preserve the legacy optical path's compensation-before-lead
                  * order while solving gravity at the selected point in AS. */
@@ -1244,7 +1285,9 @@ void Gimbal_Update(Input_Data_t *input)
                 if (!antispin_result.ekf_reconstructed) {
                     float yaw_lead, pitch_lead;
                     float total_lead_s = lead_ms > 0.0f
-                        ? lead_ms * 0.001f + flight_time_s : 0.0f;
+                        ? lead_ms * 0.001f + flight_time_s +
+                          (ballistic_enabled ? (float)VISION_FIRE_MECH_DELAY_MS * 0.001f : 0.0f)
+                        : 0.0f;
                     GimbalTargetLead_ComputeOffsetDeg(&lead_state, &vision_lead_config,
                                                       total_lead_s, &yaw_lead, &pitch_lead);
                     yaw_ref_deg += yaw_lead;
@@ -1267,6 +1310,9 @@ void Gimbal_Update(Input_Data_t *input)
                         vision_abs_antispin_yaw_rate_deg_s = antispin_result.aim_yaw_rate_deg_s;
                         vision_abs_antispin_pitch_rate_deg_s = antispin_result.aim_pitch_rate_deg_s;
                         vision_antispin_fire_window_ok = antispin_result.fire_window_ok;
+                        vision_abs_target_distance_m = hypotf(
+                            hypotf(antispin_result.aim_x_m, antispin_result.aim_y_m),
+                            antispin_result.aim_z_m);
                         vision_lead_last_target_id = target_id;
                         vision_lead_have_seq = true;
                         vision_lead_sample_seq = target.seq;
@@ -1414,9 +1460,12 @@ void Gimbal_Update(Input_Data_t *input)
             /* 跟随误差：参考 vs IMU 朝向 */
             yaw_err_deg   = (float)(yaw_hold_ref - attitude.YawTotalAngle);
             pitch_err_deg = (float)(pitch_hold_ref - attitude.Pitch);
-            fa_input.gimbal_aligned =
-                (fabsf(yaw_err_deg) <= SENTINEL_FA_GIMBAL_YAW_ERROR_DEG)
-                && (fabsf(pitch_err_deg) <= SENTINEL_FA_GIMBAL_PITCH_ERROR_DEG);
+            const float yaw_limit_deg = SentinelFireAuth_AdaptiveErrorLimitDeg(
+                vision_abs_target_distance_m, 0.050f, 0.55f, SENTINEL_FA_GIMBAL_YAW_ERROR_DEG);
+            const float pitch_limit_deg = SentinelFireAuth_AdaptiveErrorLimitDeg(
+                vision_abs_target_distance_m, 0.045f, 0.55f, SENTINEL_FA_GIMBAL_PITCH_ERROR_DEG);
+            fa_input.gimbal_aligned = fabsf(yaw_err_deg) <= yaw_limit_deg &&
+                                      fabsf(pitch_err_deg) <= pitch_limit_deg;
 
             {
                 RefereeCombatSnapshot combat;
@@ -1473,8 +1522,6 @@ void Gimbal_Update(Input_Data_t *input)
         yaw_outer_loop = ANGLE_LOOP;
         yaw_reference = yaw_hold_ref;
     }
-    (void)PublishYawCommand(yaw_outer_loop, yaw_reference,
-                            MOTOR_ENALBED, imu_available);
 
     pitch_target_elapsed_ms = now_ms - pitch_target_last_update_ms;
     pitch_target_last_update_ms = now_ms;
@@ -1512,8 +1559,6 @@ void Gimbal_Update(Input_Data_t *input)
     pitch_reference = GimbalPitchLimit_ClampAngleReference(
         pitch_hold_ref, true, attitude.Pitch, &pitch_limit_config);
     pitch_hold_ref = pitch_reference;
-    (void)PublishPitchCommand(ANGLE_LOOP, pitch_reference,
-                              MOTOR_ENALBED, imu_available);
 
 #if VISION_ENABLE && VISION_LEAD_EXTRAP_ENABLE
     {
@@ -1529,6 +1574,9 @@ void Gimbal_Update(Input_Data_t *input)
         RmCritical_Exit(ref_state);
     }
 #endif
+
+    (void)PublishYawCommand(yaw_outer_loop, yaw_reference, MOTOR_ENALBED, imu_available);
+    (void)PublishPitchCommand(ANGLE_LOOP, pitch_reference, MOTOR_ENALBED, imu_available);
 
     if (yaw_control_state.mode != last_yaw_ctrl_mode) {
         MDBG_GMB("yaw loop -> %u", (unsigned)yaw_control_state.mode);
@@ -1996,6 +2044,36 @@ bool Gimbal_SetYawSpeedPid(float kp, float ki, float kd)
     PIDReset(pid);
     RmCritical_Exit(state);
     return true;
+}
+
+bool Gimbal_SetVisionSpeedFfGain(float gain)
+{
+#if VISION_ENABLE
+    if (!Gimbal_FloatIsFinite(gain) || gain < 0.0f || gain > 2.0f) {
+        return false;
+    }
+    RmCriticalState state = RmCritical_Enter();
+    vision_speed_ff_gain = gain;
+    RmCritical_Exit(state);
+    return true;
+#else
+    (void)gain;
+    return false;
+#endif
+}
+
+bool Gimbal_GetVisionSpeedFfGain(float *gain)
+{
+#if VISION_ENABLE
+    if (gain == NULL) { return false; }
+    RmCriticalState state = RmCritical_Enter();
+    *gain = vision_speed_ff_gain;
+    RmCritical_Exit(state);
+    return true;
+#else
+    (void)gain;
+    return false;
+#endif
 }
 
 bool Gimbal_SetSentinelAutoDeliverEnabled(bool enabled)

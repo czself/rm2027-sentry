@@ -23,8 +23,37 @@ static SentinelFireAuthInput Ready(void)
     };
 }
 
+static void TestAdaptiveWindow(void)
+{
+    const float distances[] = {1.5f, 2.3f, 4.0f, 5.0f};
+    const float expected[] = {1.9092f, 1.2454f, 0.7162f, 0.5729f};
+    for (size_t i = 0; i < sizeof(distances) / sizeof(distances[0]); ++i) {
+        float yaw = SentinelFireAuth_AdaptiveErrorLimitDeg(distances[i], 0.05f, 0.55f, 2.0f);
+        float pitch = SentinelFireAuth_AdaptiveErrorLimitDeg(distances[i], 0.045f, 0.55f, 2.0f);
+        CHECK(fabsf(yaw - expected[i]) < 0.001f);
+        CHECK(pitch <= yaw && pitch >= 0.55f);
+        SentinelFireAuthInput input = Ready();
+        SentinelFireAuthState state;
+        SentinelFireAuth_Init(&state);
+        input.gimbal_aligned = fabsf(1.0f) <= yaw;
+        CHECK((SentinelFireAuth_Evaluate(&state, &config, &input) ==
+               SENTINEL_DELIVER_AUTHORIZED) == (distances[i] < 4.0f));
+    }
+    CHECK(SentinelFireAuth_AdaptiveErrorLimitDeg(0.3f, 0.05f, 0.55f, 2.0f) == 2.0f);
+    CHECK(SentinelFireAuth_AdaptiveErrorLimitDeg(100.0f, 0.05f, 0.55f, 2.0f) == 0.55f);
+    const float invalid[] = {0.0f, -1.0f, 0.29f, NAN, INFINITY};
+    for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        CHECK(SentinelFireAuth_AdaptiveErrorLimitDeg(invalid[i], 0.05f, 0.55f, 2.0f) == 0.55f);
+    }
+    CHECK(SentinelFireAuth_AdaptiveErrorLimitDeg(2.0f, NAN, 0.55f, 2.0f) == 0.55f);
+    CHECK(SentinelFireAuth_AdaptiveErrorLimitDeg(2.0f, -0.05f, 0.55f, 2.0f) == 0.55f);
+    CHECK(SentinelFireAuth_AdaptiveErrorLimitDeg(2.0f, 0.05f, 2.0f, 0.55f) == 2.0f);
+    CHECK(isfinite(SentinelFireAuth_AdaptiveErrorLimitDeg(2.0f, 0.05f, NAN, NAN)));
+}
+
 int main(void)
 {
+    TestAdaptiveWindow();
     SentinelFireAuthState state;
     SentinelFireAuth_Init(&state);
     CHECK(state.state == SENTINEL_DELIVER_BLOCKED);

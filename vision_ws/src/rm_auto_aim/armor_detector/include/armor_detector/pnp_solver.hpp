@@ -25,6 +25,13 @@ public:
   // Get 3d position
   bool solvePnP(const Armor & armor, cv::Mat & rvec, cv::Mat & tvec);
 
+  // Gravity-constrained 1-DOF yaw refinement. odom_to_camera maps inertial
+  // vectors into the image optical frame. Translation is held fixed; false
+  // leaves IPPE rvec untouched. Ground ROS pitch=+15deg, outpost=-15deg.
+  bool optimizeYawInOdom(
+    const Armor & armor, const cv::Matx33d & odom_to_camera,
+    cv::Mat & rvec, const cv::Mat & tvec);
+
   // Calculate the distance between armor center and image center
   float calculateDistanceToCenter(const cv::Point2f & image_point);
 

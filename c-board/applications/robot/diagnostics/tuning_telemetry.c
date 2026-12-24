@@ -1,6 +1,7 @@
 #include "tuning_telemetry.h"
 
 #include <stddef.h>
+#include <string.h>
 
 _Static_assert((TUNING_RX_DMA_SIZE & (TUNING_RX_DMA_SIZE - 1U)) == 0U,
                "Ring indexing must survive uint32_t counter rollover");
@@ -62,8 +63,108 @@ bool TuningTelemetry_ParseAutoFireCommand(const char *line, bool *enabled)
     return true;
 }
 
+/* Minimal decimal parser: avoids newlib strtof/stdio, which pulls malloc
+ * and would fail the formal-firmware no-heap audit. */
+static bool ParseFloatToken(const char **cursor, float *out)
+{
+    const char *p = *cursor;
+    bool negative = false;
+    bool has_digit = false;
+    float value = 0.0f;
+    int exponent = 0;
+
+    while (*p == ' ' || *p == '\t' || *p == ',') {
+        p++;
+    }
+    if (*p == '+' || *p == '-') {
+        negative = (*p == '-');
+        p++;
+    }
+    while (*p >= '0' && *p <= '9') {
+        has_digit = true;
+        value = value * 10.0f + (float)(*p - '0');
+        p++;
+    }
+    if (*p == '.') {
+        float scale = 0.1f;
+        p++;
+        while (*p >= '0' && *p <= '9') {
+            has_digit = true;
+            value += (float)(*p - '0') * scale;
+            scale *= 0.1f;
+            p++;
+        }
+    }
+    if (!has_digit) {
+        return false;
+    }
+    if (*p == 'e' || *p == 'E') {
+        bool exp_negative = false;
+        bool exp_has_digit = false;
+        int e = 0;
+        p++;
+        if (*p == '+' || *p == '-') {
+            exp_negative = (*p == '-');
+            p++;
+        }
+        while (*p >= '0' && *p <= '9') {
+            exp_has_digit = true;
+            if (e > 38) {
+                return false;
+            }
+            e = e * 10 + (*p - '0');
+            p++;
+        }
+        if (!exp_has_digit || e > 38) {
+            return false;
+        }
+        exponent = exp_negative ? -e : e;
+    }
+    while (exponent > 0) {
+        value *= 10.0f;
+        exponent--;
+    }
+    while (exponent < 0) {
+        value *= 0.1f;
+        exponent++;
+    }
+    *out = negative ? -value : value;
+    *cursor = p;
+    return true;
+}
+
+static bool ParseOneFloat(const char *line, const char *prefix, float *out)
+{
+    size_t prefix_len = strlen(prefix);
+    const char *cursor;
+
+    if (line == NULL || prefix == NULL || out == NULL ||
+        strncmp(line, prefix, prefix_len) != 0) {
+        return false;
+    }
+    cursor = line + prefix_len;
+    if (!ParseFloatToken(&cursor, out)) {
+        return false;
+    }
+    while (*cursor == ' ' || *cursor == '\t' || *cursor == ',') {
+        cursor++;
+    }
+    return *cursor == '\0';
+}
+
+bool TuningTelemetry_ParseVisionSpeedFfCommand(const char *line, float *gain)
+{
+    float value;
+    if (line == NULL || gain == NULL || line[0] != 'V' || line[1] != 'F' ||
+        (line[2] != ' ' && line[2] != '\t') || !ParseOneFloat(line, "VF", &value) ||
+        !(value >= 0.0f && value <= 2.0f)) {
+        return false;
+    }
+    *gain = value;
+    return true;
+}
+
 #ifndef TUNING_TELEMETRY_RX_ONLY
-#include <string.h>
 
 #include "chassis.h"
 #include "robot_config.h"
@@ -350,95 +451,6 @@ uint16_t TuningTelemetry_GetShootStateChannels(float channels[])
 }
 
 #if ROBOT_TUNING_TELEMETRY_ENABLE
-/* Minimal decimal parser: avoids newlib strtof/stdio, which pulls malloc
- * and would fail the formal-firmware no-heap audit. */
-static bool ParseFloatToken(const char **cursor, float *out)
-{
-    const char *p = *cursor;
-    bool negative = false;
-    bool has_digit = false;
-    float value = 0.0f;
-    int exponent = 0;
-
-    while (*p == ' ' || *p == '\t' || *p == ',') {
-        p++;
-    }
-    if (*p == '+' || *p == '-') {
-        negative = (*p == '-');
-        p++;
-    }
-    while (*p >= '0' && *p <= '9') {
-        has_digit = true;
-        value = value * 10.0f + (float)(*p - '0');
-        p++;
-    }
-    if (*p == '.') {
-        float scale = 0.1f;
-        p++;
-        while (*p >= '0' && *p <= '9') {
-            has_digit = true;
-            value += (float)(*p - '0') * scale;
-            scale *= 0.1f;
-            p++;
-        }
-    }
-    if (!has_digit) {
-        return false;
-    }
-    if (*p == 'e' || *p == 'E') {
-        bool exp_negative = false;
-        bool exp_has_digit = false;
-        int e = 0;
-        p++;
-        if (*p == '+' || *p == '-') {
-            exp_negative = (*p == '-');
-            p++;
-        }
-        while (*p >= '0' && *p <= '9') {
-            exp_has_digit = true;
-            if (e > 38) {
-                return false;
-            }
-            e = e * 10 + (*p - '0');
-            p++;
-        }
-        if (!exp_has_digit || e > 38) {
-            return false;
-        }
-        exponent = exp_negative ? -e : e;
-    }
-    while (exponent > 0) {
-        value *= 10.0f;
-        exponent--;
-    }
-    while (exponent < 0) {
-        value *= 0.1f;
-        exponent++;
-    }
-    *out = negative ? -value : value;
-    *cursor = p;
-    return true;
-}
-
-static bool ParseOneFloat(const char *line, const char *prefix, float *out)
-{
-    size_t prefix_len = strlen(prefix);
-    const char *cursor;
-
-    if (line == NULL || prefix == NULL || out == NULL ||
-        strncmp(line, prefix, prefix_len) != 0) {
-        return false;
-    }
-    cursor = line + prefix_len;
-    if (!ParseFloatToken(&cursor, out)) {
-        return false;
-    }
-    while (*cursor == ' ' || *cursor == '\t' || *cursor == ',') {
-        cursor++;
-    }
-    return *cursor == '\0';
-}
-
 static bool ParseTwoFloats(const char *line, const char *prefix, float out[2])
 {
     size_t prefix_len = strlen(prefix);
@@ -487,7 +499,12 @@ static void TuningTelemetry_ProcessCommand(const char *line)
     float pitch_trim;
     float yaw_trim;
     bool auto_deliver_enabled;
+    float speed_ff_gain;
 
+    if (TuningTelemetry_ParseVisionSpeedFfCommand(line, &speed_ff_gain)) {
+        (void)Gimbal_SetVisionSpeedFfGain(speed_ff_gain);
+        return;
+    }
     if (TuningTelemetry_ParseAutoFireCommand(line, &auto_deliver_enabled)) {
         (void)Gimbal_SetSentinelAutoDeliverEnabled(auto_deliver_enabled);
         return;

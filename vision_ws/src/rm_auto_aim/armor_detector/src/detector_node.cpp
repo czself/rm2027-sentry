@@ -81,6 +81,8 @@ ArmorDetectorNode::ArmorDetectorNode(const rclcpp::NodeOptions & options)
       debug_ ? createDebugPublishers() : destroyDebugPublishers();
     });
 
+  use_ba_yaw_opt_ = this->declare_parameter("use_ba_yaw_opt", true);
+  odom_frame_id_ = this->declare_parameter<std::string>("odom_frame_id", "gimbal_odom");
   tf2_buffer_ = std::make_shared<tf2_ros::Buffer>(this->get_clock());
   tf2_listener_ = std::make_shared<tf2_ros::TransformListener>(*tf2_buffer_);
 
@@ -109,11 +111,53 @@ void ArmorDetectorNode::imageCallback(const sensor_msgs::msg::Image::ConstShared
     armor_marker_.id = 0;
     text_marker_.id = 0;
 
+    // One nonblocking capture-time TF lookup per image, shared by all armors.
+    // TF maps odom vectors into the optical frame; translation stays from IPPE.
+    cv::Matx33d odom_to_camera;
+    bool have_gravity_tf = false;
+    if (use_ba_yaw_opt_ && !armors.empty()) {
+      geometry_msgs::msg::TransformStamped transform;
+      bool have_transform = false;
+      try {
+        transform = tf2_buffer_->lookupTransform(
+          img_msg->header.frame_id, odom_frame_id_, rclcpp::Time(img_msg->header.stamp));
+        have_transform = true;
+      } catch (const tf2::ExtrapolationException &) {
+        try {
+          transform = tf2_buffer_->lookupTransform(
+            img_msg->header.frame_id, odom_frame_id_, tf2::TimePointZero);
+          const double ahead_s = (rclcpp::Time(img_msg->header.stamp) -
+            rclcpp::Time(transform.header.stamp)).seconds();
+          have_transform = ahead_s >= 0.0 && ahead_s <= 0.030;
+        } catch (const tf2::TransformException &) {
+        }
+      } catch (const tf2::TransformException &) {
+      }
+      if (have_transform) {
+        const auto & q = transform.transform.rotation;
+        tf2::Quaternion rotation(q.x, q.y, q.z, q.w);
+        if (std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) &&
+          std::isfinite(q.w) && rotation.length2() > 1e-12)
+        {
+          const tf2::Matrix3x3 matrix(rotation.normalized());
+          for (int row = 0; row < 3; ++row) {
+            for (int col = 0; col < 3; ++col) {
+              odom_to_camera(row, col) = matrix[row][col];
+            }
+          }
+          have_gravity_tf = true;
+        }
+      }
+    }
+
     auto_aim_interfaces::msg::Armor armor_msg;
     for (const auto & armor : armors) {
       cv::Mat rvec, tvec;
       bool success = pnp_solver_->solvePnP(armor, rvec, tvec);
       if (success) {
+        if (have_gravity_tf) {
+          pnp_solver_->optimizeYawInOdom(armor, odom_to_camera, rvec, tvec);
+        }
         // Fill basic info
         armor_msg.type = ARMOR_TYPE_STR[static_cast<int>(armor.type)];
         armor_msg.number = armor.number;

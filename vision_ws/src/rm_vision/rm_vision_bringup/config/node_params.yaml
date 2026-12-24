@@ -23,6 +23,8 @@
   ros__parameters:
     debug: true
     debug_image_decimation: 4
+    use_ba_yaw_opt: true
+    odom_frame_id: gimbal_odom
 
     detect_color: 1
     binary_thres: 150

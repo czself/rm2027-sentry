@@ -289,4 +289,53 @@ static inline void GimbalAntiSpin_Solve(
         fabsf(out->best_plate_angle_deg) <= cfg->fire_window_deg;
 }
 
+/* Shared input for the coupled solver: kinematics remain in gimbal_link. */
+typedef struct {
+    uint8_t mode, target_id, panels_num;
+    float x, y, z, yaw, vx, vy, vz, v_yaw, r1, r2, dz;
+    float lead_s, pitch_deg, roll_deg;
+} GimbalAntiSpinRequest;
+
+typedef struct {
+    bool enabled;
+    float speed_mps, drag_k, max_comp_deg, mech_delay_s;
+} GimbalAntiSpinBallistics;
+
+/** Two fixed-point ToF updates for BC1; BC0 is exactly one optical solve.
+ * The first pass uses scratch hysteresis; only the final pass updates state. */
+static inline GimbalBallisticSolution GimbalAntiSpin_SolveWithBallistics(
+    GimbalAntiSpinState *state, const GimbalAntiSpinConfig *cfg,
+    const GimbalAntiSpinRequest *r, const GimbalAntiSpinBallistics *b,
+    GimbalAntiSpinResult *out)
+{
+    GimbalBallisticSolution solution = {0};
+    if (r == NULL || b == NULL || out == NULL) {
+        GimbalAntiSpin_Reset(state);
+        return solution;
+    }
+    GimbalAntiSpinState scratch;
+    GimbalAntiSpin_Reset(&scratch);
+    if (state != NULL) { scratch = *state; }
+    float aim_x = r->x, aim_y = r->y, aim_z = r->z;
+    const unsigned passes = b->enabled ? 2U : 1U;
+    for (unsigned pass = 0U; pass < passes; ++pass) {
+        if (b->enabled) {
+            solution = Gimbal_BallisticSolve(aim_x, aim_y, aim_z, r->pitch_deg,
+                b->speed_mps, b->drag_k, b->max_comp_deg);
+        }
+        const float predict = r->lead_s + solution.flight_time_s +
+                              (b->enabled ? b->mech_delay_s : 0.0f);
+        GimbalAntiSpin_Solve(pass + 1U == passes ? state : &scratch, cfg,
+            r->mode, r->target_id, r->panels_num, r->x, r->y, r->z, r->yaw,
+            r->vx, r->vy, r->vz, r->v_yaw, r->r1, r->r2, r->dz, predict,
+            r->pitch_deg, r->roll_deg, out);
+        aim_x = out->aim_x_m; aim_y = out->aim_y_m; aim_z = out->aim_z_m;
+    }
+    if (b->enabled) {
+        solution = Gimbal_BallisticSolve(aim_x, aim_y, aim_z, r->pitch_deg,
+            b->speed_mps, b->drag_k, b->max_comp_deg);
+    }
+    return solution;
+}
+
 #endif /* ROBOT_GIMBAL_ANTISPIN_H */

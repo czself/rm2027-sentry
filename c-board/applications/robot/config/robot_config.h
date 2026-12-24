@@ -584,6 +584,14 @@
 #define VISION_LATENCY_COMP_MS         0U
 #endif
 
+/* Infantry keeps target speed feedforward and mechanical delay disabled. */
+#ifndef VISION_SPEED_FF_GAIN
+#define VISION_SPEED_FF_GAIN           0.0f
+#endif
+#ifndef VISION_FIRE_MECH_DELAY_MS
+#define VISION_FIRE_MECH_DELAY_MS      0U
+#endif
+
 /* Optical world-angle velocity lead and inter-frame prediction; infantry off.
  * VL 0 disables this angular-lead path. AS prediction is independently gated. */
 #ifndef VISION_TARGET_LEAD_MS

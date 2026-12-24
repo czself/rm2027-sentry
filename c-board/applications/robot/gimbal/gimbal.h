@@ -135,6 +135,11 @@ bool Gimbal_GetVisionLatencyMs(float *delay_ms);
 bool Gimbal_SetVisionTargetLeadMs(float lead_ms);
 bool Gimbal_GetVisionTargetLeadMs(float *lead_ms);
 
+/** VF gain: speed-reference feedforward for active vision angle tracking,
+ * RAM-only, finite [0,2]. VF 0 disables this feedforward. */
+bool Gimbal_SetVisionSpeedFfGain(float gain);
+bool Gimbal_GetVisionSpeedFfGain(float *gain);
+
 /** AF 0/1: RAM-only auto-delivery enable; compile-time default remains off.
  * Toggling resets authorization. Unsupported profiles return false. */
 bool Gimbal_SetSentinelAutoDeliverEnabled(bool enabled);

@@ -15,11 +15,26 @@
 #include "sentinel_deliver_auth.h"
 
 #include <stddef.h>
+#include <math.h>
 #include <string.h>
 
 /*============================================================================
  * 实现
  *============================================================================*/
+
+float SentinelFireAuth_AdaptiveErrorLimitDeg(float distance_m, float half_width_m,
+                                             float min_deg, float max_deg)
+{
+    if (!isfinite(min_deg) || min_deg < 0.0f) {
+        return isfinite(max_deg) && max_deg >= 0.0f ? max_deg : 0.0f;
+    }
+    if (!isfinite(max_deg) || max_deg < min_deg || !isfinite(distance_m) ||
+        distance_m < 0.3f || !isfinite(half_width_m) || half_width_m < 0.0f) {
+        return min_deg;
+    }
+    float limit = atan2f(half_width_m, distance_m) * 57.29577951308232f;
+    return fmaxf(min_deg, fminf(max_deg, limit));
+}
 
 void SentinelFireAuth_Init(SentinelFireAuthState *state)
 {
