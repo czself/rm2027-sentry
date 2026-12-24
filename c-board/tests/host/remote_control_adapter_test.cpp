@@ -3,6 +3,7 @@
 #include <cstring>
 
 #include "remote_control_adapter.hpp"
+#include "et08/et08_control_layout.h"
 
 static unsigned failures;
 
@@ -107,8 +108,71 @@ static void TestFailedInitializationStaysSafe(void)
     CHECK(output.sample_sequence == 0U);
 }
 
+static void SetEt08SwitchFrame(Et08SdScDebounce &debounce,
+                              uint8_t sa_sb, uint8_t sd_sc, uint32_t now_ms)
+{
+    FakeBackend::next = ValidState();
+    FakeBackend::next.switch_valid_mask = 0x0FU;
+    FakeBackend::next.switches[ET08_CONTROL_SWITCH_SA] = ET08_ControlDecodeUpperSwitch(sa_sb);
+    FakeBackend::next.switches[ET08_CONTROL_SWITCH_SB] = ET08_ControlDecodeLowerSwitch(sa_sb);
+    const uint8_t committed = ET08_ControlDebounceSdSc(&debounce, sd_sc, now_ms);
+    FakeBackend::next.switches[ET08_CONTROL_SWITCH_SC] = ET08_ControlDecodeLowerSwitch(committed);
+    FakeBackend::next.switches[ET08_CONTROL_SWITCH_SD] = ET08_ControlDecodeUpperSwitch(committed);
+}
+
+static void TestSdScCommitEdgesAndImmediateSa(void)
+{
+    rm::remote::RemoteControlAdapter<FakeBackend> adapter;
+    Et08SdScDebounce debounce{};
+    RemoteControlState output{};
+    const uint32_t sa_bit = 1UL << ET08_CONTROL_SWITCH_SA;
+    const uint32_t sd_bit = 1UL << ET08_CONTROL_SWITCH_SD;
+    CHECK(adapter.init({true}));
+    SetEt08SwitchFrame(debounce, 0U, 1U, 0U);
+    CHECK(adapter.read(0U, output));
+    CHECK(output.switch_changed_mask == 0U);
+    const uint8_t raw[] = {2U, 3U, 4U, 4U, 4U};
+    const uint32_t times[] = {14U, 28U, 42U, 70U, 86U};
+    for (unsigned i = 0U; i < sizeof(raw) / sizeof(raw[0]); ++i) {
+        // SA DOWN in the 42ms frame must pass immediately during SD slew.
+        SetEt08SwitchFrame(debounce, i < 2U ? 0U : 3U, raw[i], times[i]);
+        CHECK(adapter.read(times[i], output));
+        CHECK(output.switch_changed_mask == (i == 2U ? sa_bit : 0U));
+        CHECK(output.switches[ET08_CONTROL_SWITCH_SA] ==
+              (i < 2U ? REMOTE_SWITCH_UP : REMOTE_SWITCH_DOWN));
+        CHECK(output.switches[ET08_CONTROL_SWITCH_SC] == REMOTE_SWITCH_MIDDLE);
+        CHECK(output.switches[ET08_CONTROL_SWITCH_SD] == REMOTE_SWITCH_UP);
+    }
+    SetEt08SwitchFrame(debounce, 3U, 4U, 87U);
+    CHECK(adapter.read(87U, output));
+    CHECK(output.switch_changed_mask == sd_bit);
+    CHECK(output.switches[ET08_CONTROL_SWITCH_SC] == REMOTE_SWITCH_MIDDLE);
+    CHECK(output.switches[ET08_CONTROL_SWITCH_SD] == REMOTE_SWITCH_DOWN);
+    CHECK(adapter.read(88U, output));
+    CHECK(output.switch_changed_mask == 0U); // one edge per committed change
+
+    // The same rule applies in reverse: exactly one SD edge, no SC edges.
+    SetEt08SwitchFrame(debounce, 3U, 3U, 100U);
+    CHECK(adapter.read(100U, output) && output.switch_changed_mask == 0U);
+    SetEt08SwitchFrame(debounce, 3U, 2U, 114U);
+    CHECK(adapter.read(114U, output) && output.switch_changed_mask == 0U);
+    SetEt08SwitchFrame(debounce, 3U, 1U, 128U);
+    CHECK(adapter.read(128U, output) && output.switch_changed_mask == 0U);
+    SetEt08SwitchFrame(debounce, 3U, 1U, 173U);
+    CHECK(adapter.read(173U, output) && output.switch_changed_mask == sd_bit);
+
+    FakeBackend::next = RemoteControlState{};
+    CHECK(!adapter.read(180U, output));
+    ET08_ControlResetSdScDebounce(&debounce);
+    SetEt08SwitchFrame(debounce, 3U, 4U, 181U);
+    CHECK(adapter.read(181U, output));
+    CHECK(output.switches[ET08_CONTROL_SWITCH_SD] == REMOTE_SWITCH_DOWN);
+    CHECK(output.switch_changed_mask == 0U); // reconnect only establishes baseline
+}
+
 int main()
 {
+    TestSdScCommitEdgesAndImmediateSa();
     TestEdgesAndReconnectBaseline();
     TestFailedInitializationStaysSafe();
 

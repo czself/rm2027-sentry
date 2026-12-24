@@ -1,6 +1,7 @@
 #ifndef ET08_CONTROL_LAYOUT_H
 #define ET08_CONTROL_LAYOUT_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "remote_control_state.h"
@@ -16,6 +17,49 @@ typedef enum {
     ET08_CONTROL_SWITCH_SC = 2U,
     ET08_CONTROL_SWITCH_SD = 3U,
 } Et08ControlSwitchId;
+
+#define ET08_SD_SC_DEBOUNCE_MS 45U
+
+typedef struct {
+    uint32_t candidate_since_ms;
+    uint8_t committed_state;
+    uint8_t candidate_state;
+    bool initialized;
+} Et08SdScDebounce;
+
+static inline void ET08_ControlResetSdScDebounce(Et08SdScDebounce *state)
+{
+    state->candidate_since_ms = 0U;
+    state->committed_state = 0U;
+    state->candidate_state = 0U;
+    state->initialized = false;
+}
+
+/** Filter only the multiplexed SD/SC state, using valid SBUS frame times.
+ * First valid state is immediate; invalid states pass through and reset.
+ * Returning to the committed state or changing candidate restarts the hold. */
+static inline uint8_t ET08_ControlDebounceSdSc(
+    Et08SdScDebounce *state, uint8_t raw_state, uint32_t now_ms)
+{
+    if (raw_state > 5U) {
+        ET08_ControlResetSdScDebounce(state);
+        return raw_state;
+    }
+    if (!state->initialized) {
+        state->initialized = true;
+        state->committed_state = raw_state;
+        state->candidate_state = raw_state;
+        state->candidate_since_ms = now_ms;
+    } else if (raw_state == state->committed_state ||
+               raw_state != state->candidate_state) {
+        state->candidate_state = raw_state;
+        state->candidate_since_ms = now_ms;
+    } else if ((uint32_t)(now_ms - state->candidate_since_ms) >=
+               ET08_SD_SC_DEBOUNCE_MS) {
+        state->committed_state = raw_state;
+    }
+    return state->committed_state;
+}
 
 /** 解码 SA/SD：组合通道的 0~2 为上位，3~5 为下位。 */
 static inline RemoteControlSwitchPosition

@@ -1,4 +1,5 @@
 #include "et08_remote.h"
+#include "et08_control_layout.h"
 #include "bsp_log.h"
 #include "bsp_usart.h"
 #include "daemon.h"
@@ -12,6 +13,7 @@
 #define ET08_SBUS_START_BYTE 0x0F
 
 static ET08_Ctrl_t et08_ctrl;
+static Et08SdScDebounce et08_sd_sc_debounce;
 static uint8_t et08_init_flag = 0;
 
 static USARTInstance *et08_usart_instance;
@@ -25,7 +27,8 @@ static uint32_t et08_lost_count = 0u;
 static uint32_t et08_frame_lost_count = 0u;
 static uint32_t et08_failsafe_count = 0u;
 
-static void ET08_PublishCtrl(const ET08_Ctrl_t *ctrl)
+static void ET08_PublishCtrl(const ET08_Ctrl_t *ctrl, bool valid_frame,
+                             uint32_t now_ms)
 {
     RmCriticalState state;
 
@@ -34,7 +37,17 @@ static void ET08_PublishCtrl(const ET08_Ctrl_t *ctrl)
     }
 
     state = RmCritical_Enter();
+    /* Reset on init/failsafe/offline, including a reconnect IRQ arriving
+     * before the daemon task has delivered its lost callback. */
+    if (!valid_frame || !DaemonIsOnline(et08_daemon)) {
+        ET08_ControlResetSdScDebounce(&et08_sd_sc_debounce);
+    }
     memcpy(&et08_ctrl, ctrl, sizeof(et08_ctrl));
+    if (valid_frame) {
+        et08_ctrl.switch_sd_sc_state = ET08_ControlDebounceSdSc(
+            &et08_sd_sc_debounce, ctrl->switch_sd_sc_state, now_ms);
+    }
+    /* SA/SB and all raw channels are published immediately, unfiltered. */
     RmCritical_Exit(state);
 }
 
@@ -156,7 +169,7 @@ static void ET08_RxCallback(void)
      */
     if (next.failsafe != 0U) {
         et08_failsafe_count++;
-        ET08_PublishCtrl(&next);
+        ET08_PublishCtrl(&next, false, 0U);
         return;
     }
     if (next.frame_lost != 0U) {
@@ -172,7 +185,7 @@ static void ET08_RxCallback(void)
         }
     }
     et08_last_frame_ms = now_ms;
-    ET08_PublishCtrl(&next);
+    ET08_PublishCtrl(&next, true, now_ms);
     DaemonReload(et08_daemon);
 }
 
@@ -186,7 +199,7 @@ static void ET08_LostCallback(void *id)
                                 : 0U;
 
     (void)id;
-    ET08_PublishCtrl(&offline);
+    ET08_PublishCtrl(&offline, false, 0U);
     et08_lost_count++;
     LOGWARNING("[et08] remote lost count=%lu age=%lums max_good_gap=%lums frames=%lu frame_lost=%lu failsafe=%lu bad=%lu",
                (unsigned long)et08_lost_count,
@@ -232,7 +245,7 @@ ET08_Ctrl_t *ET08_InitWithTimeout(UART_HandleTypeDef *uart_handle,
 {
     const ET08_Ctrl_t empty = {0};
 
-    ET08_PublishCtrl(&empty);
+    ET08_PublishCtrl(&empty, false, 0U);
     et08_init_flag = 0U;
 
     if (!ET08_ReinitUartForSbus(uart_handle)) {

@@ -87,6 +87,62 @@ static void TestCombinedSwitchLayout(void)
     CHECK(ET08_ControlDecodeLowerSwitch(0xFFU) == REMOTE_SWITCH_INVALID);
 }
 
+static void TestSdScDebounce(void)
+{
+    Et08SdScDebounce state{};
+    for (uint8_t raw = 0U; raw <= 5U; ++raw) {
+        ET08_ControlResetSdScDebounce(&state);
+        CHECK(ET08_ControlDebounceSdSc(&state, raw, 0U) == raw);
+    }
+
+    ET08_ControlResetSdScDebounce(&state);
+    CHECK(ET08_ControlDebounceSdSc(&state, 1U, 0U) == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 2U, 14U) == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 3U, 28U) == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 4U, 42U) == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 4U, 70U) == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 4U, 86U) == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 4U, 87U) == 4U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 4U, 101U) == 4U);
+    /* Reverse slew must not invent a different SC position either. */
+    CHECK(ET08_ControlDebounceSdSc(&state, 3U, 115U) == 4U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 2U, 129U) == 4U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 1U, 143U) == 4U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 1U, 187U) == 4U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 1U, 188U) == 1U);
+
+    /* A real SC DOWN still commits, exactly at the 45ms boundary. */
+    CHECK(ET08_ControlDebounceSdSc(&state, 2U, 200U) == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 2U, 244U) == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 2U, 245U) == 2U);
+
+    /* Returning to the committed state cancels the pending transition. */
+    CHECK(ET08_ControlDebounceSdSc(&state, 1U, 260U) == 2U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 2U, 290U) == 2U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 1U, 300U) == 2U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 1U, 344U) == 2U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 1U, 345U) == 1U);
+
+    /* Offline/reset discards both the old level and any pending candidate. */
+    CHECK(ET08_ControlDebounceSdSc(&state, 2U, 360U) == 1U);
+    ET08_ControlResetSdScDebounce(&state);
+    CHECK(!state.initialized);
+    CHECK(ET08_ControlDebounceSdSc(&state, 4U, 361U) == 4U);
+    const uint8_t invalid[] = {6U, 0xFFU};
+    for (uint8_t raw : invalid) {
+        CHECK(ET08_ControlDebounceSdSc(&state, raw, 400U) == raw);
+        CHECK(!state.initialized);
+        CHECK(ET08_ControlDecodeLowerSwitch(raw) == REMOTE_SWITCH_INVALID);
+        CHECK(ET08_ControlDebounceSdSc(&state, 1U, 401U) == 1U);
+    }
+
+    /* The frame clock may wrap while a candidate is pending. */
+    const uint32_t start = UINT32_MAX - 20U;
+    CHECK(ET08_ControlDebounceSdSc(&state, 2U, start) == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 2U, start + 44U) == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 2U, start + 45U) == 2U);
+}
+
 static void TestInvalidSnapshotFailsSafe(void)
 {
     RemoteControlState state = SafeRemote();
@@ -267,6 +323,7 @@ static void TestFireModeAndTriggerEdges(void)
 
 int main()
 {
+    TestSdScDebounce();
     TestCombinedSwitchLayout();
     TestInvalidSnapshotFailsSafe();
     TestSafeGateAndArmEdge();
