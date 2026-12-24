@@ -19,6 +19,7 @@ typedef enum {
 } Et08ControlSwitchId;
 
 #define ET08_SD_SC_DEBOUNCE_MS 45U
+#define ET08_SD_SC_INVALID_HOLD_MS 100U
 
 typedef struct {
     uint32_t candidate_since_ms;
@@ -36,22 +37,36 @@ static inline void ET08_ControlResetSdScDebounce(Et08SdScDebounce *state)
 }
 
 /** Filter only the multiplexed SD/SC state, using valid SBUS frame times.
- * First valid state is immediate; invalid states pass through and reset.
+ * No grace without a valid baseline. Once initialized, bridge short analog
+ * dead zones; persistent invalid input resets and passes through at 100ms.
  * Returning to the committed state or changing candidate restarts the hold. */
 static inline uint8_t ET08_ControlDebounceSdSc(
     Et08SdScDebounce *state, uint8_t raw_state, uint32_t now_ms)
 {
-    if (raw_state > 5U) {
-        ET08_ControlResetSdScDebounce(state);
-        return raw_state;
-    }
     if (!state->initialized) {
+        if (raw_state > 5U) {
+            return raw_state;
+        }
         state->initialized = true;
         state->committed_state = raw_state;
         state->candidate_state = raw_state;
         state->candidate_since_ms = now_ms;
-    } else if (raw_state == state->committed_state ||
-               raw_state != state->candidate_state) {
+        return state->committed_state;
+    }
+    if (raw_state > 5U) {
+        if (state->candidate_state != 0xFFU) {
+            state->candidate_state = 0xFFU;
+            state->candidate_since_ms = now_ms;
+        }
+        if ((uint32_t)(now_ms - state->candidate_since_ms) <
+            ET08_SD_SC_INVALID_HOLD_MS) {
+            return state->committed_state;
+        }
+        ET08_ControlResetSdScDebounce(state);
+        return raw_state;
+    }
+    if (raw_state == state->committed_state ||
+        raw_state != state->candidate_state) {
         state->candidate_state = raw_state;
         state->candidate_since_ms = now_ms;
     } else if ((uint32_t)(now_ms - state->candidate_since_ms) >=

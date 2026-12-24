@@ -128,19 +128,78 @@ static void TestSdScDebounce(void)
     ET08_ControlResetSdScDebounce(&state);
     CHECK(!state.initialized);
     CHECK(ET08_ControlDebounceSdSc(&state, 4U, 361U) == 4U);
-    const uint8_t invalid[] = {6U, 0xFFU};
-    for (uint8_t raw : invalid) {
-        CHECK(ET08_ControlDebounceSdSc(&state, raw, 400U) == raw);
-        CHECK(!state.initialized);
-        CHECK(ET08_ControlDecodeLowerSwitch(raw) == REMOTE_SWITCH_INVALID);
-        CHECK(ET08_ControlDebounceSdSc(&state, 1U, 401U) == 1U);
-    }
 
     /* The frame clock may wrap while a candidate is pending. */
+    ET08_ControlResetSdScDebounce(&state);
+    CHECK(ET08_ControlDebounceSdSc(&state, 1U, 0U) == 1U);
     const uint32_t start = UINT32_MAX - 20U;
     CHECK(ET08_ControlDebounceSdSc(&state, 2U, start) == 1U);
     CHECK(ET08_ControlDebounceSdSc(&state, 2U, start + 44U) == 1U);
     CHECK(ET08_ControlDebounceSdSc(&state, 2U, start + 45U) == 2U);
+}
+
+/* Match the ET08 backend's decoded switch levels and validity bits. */
+static Input_Data_t MapSdScForTest(uint8_t combined)
+{
+    RemoteControlState remote = SafeRemote();
+    remote.switches[ET08_CONTROL_SWITCH_SA] = REMOTE_SWITCH_UP;
+    remote.switches[ET08_CONTROL_SWITCH_SC] = ET08_ControlDecodeLowerSwitch(combined);
+    remote.switches[ET08_CONTROL_SWITCH_SD] = ET08_ControlDecodeUpperSwitch(combined);
+    if (combined > 5U) {
+        remote.switch_valid_mask &= ~(SwitchBit(ET08_CONTROL_SWITCH_SC) |
+                                      SwitchBit(ET08_CONTROL_SWITCH_SD));
+    }
+    Input_Data_t output{};
+    CHECK(rm::robot::MapEt08Input(remote, kConfig, output) == (combined <= 5U));
+    return output;
+}
+
+static void TestSdScInvalidHold(void)
+{
+    Et08SdScDebounce state{};
+    const uint8_t invalid[] = {6U, 0xFFU};
+    for (uint8_t raw : invalid) {
+        ET08_ControlResetSdScDebounce(&state);
+        CHECK(ET08_ControlDebounceSdSc(&state, raw, 0U) == raw);
+        CHECK(!state.initialized);
+        CHECK(MapSdScForTest(raw).emergency_stop == 1U);
+    }
+    CHECK(ET08_ControlDebounceSdSc(&state, 1U, 1U) == 1U);
+    /* Real slew: invalid from t=14 until t=74, then state 4 holds for 45ms. */
+    const uint8_t raw[] = {0xFFU, 0xFFU, 0xFFU, 0xFFU, 0xFFU, 4U, 4U, 4U};
+    const uint32_t times[] = {14U, 28U, 42U, 56U, 73U, 74U, 118U, 119U};
+    for (unsigned i = 0U; i < sizeof(raw) / sizeof(raw[0]); ++i) {
+        const uint8_t expected = i == 7U ? 4U : 1U;
+        const uint8_t committed = ET08_ControlDebounceSdSc(&state, raw[i], times[i]);
+        CHECK(committed == expected);
+        CHECK(ET08_ControlDecodeLowerSwitch(committed) == REMOTE_SWITCH_MIDDLE);
+        const Input_Data_t output = MapSdScForTest(committed);
+        CHECK(output.emergency_stop == 0U && output.online == 1U);
+        CHECK(output.deliver_mode == ROBOT_DELIVER_SINGLE);
+        CHECK(output.deliver_trigger_down == (expected == 1U ? 1U : 0U));
+    }
+
+    CHECK(ET08_ControlDebounceSdSc(&state, 0xFFU, 130U) == 4U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 0xFFU, 229U) == 4U); // 99ms
+    const uint8_t fault = ET08_ControlDebounceSdSc(&state, 0xFFU, 230U);
+    CHECK(fault == 0xFFU && !state.initialized); // 100ms: real fault is exposed
+    CHECK(ET08_ControlDecodeLowerSwitch(fault) == REMOTE_SWITCH_INVALID);
+    CHECK(MapSdScForTest(fault).emergency_stop == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 0xFFU, 231U) == 0xFFU);
+    CHECK(ET08_ControlDebounceSdSc(&state, 1U, 232U) == 1U);
+
+    ET08_ControlResetSdScDebounce(&state); // offline/reconnect has no valid baseline
+    CHECK(ET08_ControlDebounceSdSc(&state, 0xFFU, 240U) == 0xFFU);
+    CHECK(!state.initialized && MapSdScForTest(0xFFU).emergency_stop == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 4U, 241U) == 4U);
+
+    ET08_ControlResetSdScDebounce(&state);
+    const uint32_t start = UINT32_MAX - 30U;
+    CHECK(ET08_ControlDebounceSdSc(&state, 1U, start - 1U) == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 0xFFU, start) == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 0xFFU, start + 99U) == 1U);
+    CHECK(ET08_ControlDebounceSdSc(&state, 0xFFU, start + 100U) == 0xFFU);
+    CHECK(!state.initialized);
 }
 
 static void TestInvalidSnapshotFailsSafe(void)
@@ -323,6 +382,7 @@ static void TestFireModeAndTriggerEdges(void)
 
 int main()
 {
+    TestSdScInvalidHold();
     TestSdScDebounce();
     TestCombinedSwitchLayout();
     TestInvalidSnapshotFailsSafe();
