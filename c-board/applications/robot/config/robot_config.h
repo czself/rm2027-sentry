@@ -756,8 +756,8 @@
 /* [核心-连发启动] 每 ms 最大目标变化 10 deg/s，约 810 ms 升到 5 发/s。 */
 #define LOADER_CONTINUOUS_SLEW_PER_MS      10.0f
 
-/* [核心-单发速度] 位置目标按 5000 deg/s 推进，理论 324 ms 完成 1620 deg。 */
-#define LOADER_SINGLE_REF_SLEW_DEG_PER_MS  5.0f
+/* [核心-单发速度] 位置目标按 9000 deg/s 推进，理论 180 ms 完成 1620 deg；匹配速度限幅。 */
+#define LOADER_SINGLE_REF_SLEW_DEG_PER_MS  9.0f
 /* [保护-单发完成判据] 目标到位、角误差和转速同时满足后持续 60 ms 才算完成。 */
 #define LOADER_SINGLE_SETTLE_EPS_DEG       15.0f  /* 电机侧角误差，deg */
 #define LOADER_SINGLE_SETTLE_SPEED_DEG_S   180.0f /* 电机侧速度绝对值，deg/s=30 rpm */
@@ -799,18 +799,18 @@
 #define FRICTION_SPEED_KD       0.0f     /* 当前关闭，避免放大测速噪声 */
 #define FRICTION_SPEED_MAX_OUT  8000.0f  /* [保护] 约为 C620 合法命令范围的 49% */
 
-/* [PID-拨投送速度度] 误差单位电机侧 deg/s，输出为 C610 电流命令。 */
-#define LOADER_SPEED_KP         1.666667f /* 等价 10 command/rpm */
-#define LOADER_SPEED_KI         0.0f      /* 当前关闭；连发存在约 2% 带载静差 */
+/* [PID-供料速度] 电机侧 deg/s -> C610 电流命令；PI 补偿实测约 400 counts 库仑阻力。 */
+#define LOADER_SPEED_KP         3.5f      /* 等价 21 command/rpm */
+#define LOADER_SPEED_KI         15.0f     /* 按 dt 秒积分，Ti=Kp/Ki≈0.233 s；待实板复验 */
 #define LOADER_SPEED_KD         0.0f      /* 当前关闭 */
 #define LOADER_SPEED_MAX_OUT    4000.0f   /* [保护] C610 最大命令的 40% */
-#define LOADER_SPEED_I_MAX      2000.0f   /* [保护] 启用 Ki 后的积分项限幅 */
+#define LOADER_SPEED_I_MAX      1200.0f   /* [保护] 速度积分上限，取总输出限幅的 30% */
 
-/* [PID-供料位置外环] 电机侧角误差(deg) -> 速度参考(deg/s)，只用于单发。 */
-#define LOADER_ANGLE_KP         3.5f
+/* [PID-供料位置外环] 电机侧 deg -> deg/s，只用于单发；一阶近似 tau≈71 ms，完成时间待实板复验。 */
+#define LOADER_ANGLE_KP         14.0f
 #define LOADER_ANGLE_KI         0.0f
 #define LOADER_ANGLE_KD         0.0f
-#define LOADER_ANGLE_MAX_OUT    6000.0f /* [保护] 单发内环速度参考限幅，deg/s */
+#define LOADER_ANGLE_MAX_OUT    9000.0f /* [保护] deg/s；电机 1500 rpm / 输出轴 41.7 rpm */
 
 /* [固定] 摩擦轮只跑速度环；供料单发跑角度->速度串级，连发只跑速度环。 */
 #define FRICTION_INIT_LOOP               SPEED_LOOP

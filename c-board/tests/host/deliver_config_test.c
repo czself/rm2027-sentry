@@ -23,11 +23,15 @@ int main(void)
     AssertNear(friction_kp_per_rpm, 5.0f, 0.001f);
     AssertNear(LOADER_ANGLE_STEP, 1620.0f, 0.001f);
     AssertNear(LOADER_CONTINUOUS_SPEED_DEG_S, 8100.0f, 0.001f);
-    AssertNear(loader_kp_per_rpm, 10.0f, 0.001f);
+    AssertNear(loader_kp_per_rpm, 21.0f, 0.001f);
 
     assert(FRICTION_READY_ERROR_RATIO <
            FRICTION_READY_DROP_ERROR_RATIO);
     assert(LOADER_SPEED_MAX_OUT <= 10000.0f);
+    assert(LOADER_SPEED_KI > 0.0f);
+    assert(LOADER_SPEED_I_MAX < LOADER_SPEED_MAX_OUT);
+    assert(LOADER_ANGLE_KP > 0.0f);
+    assert(LOADER_SINGLE_REF_SLEW_DEG_PER_MS * 1000.0f <= LOADER_ANGLE_MAX_OUT);
     assert(LOADER_JAM_OUTPUT_RATIO > 0.0f &&
            LOADER_JAM_OUTPUT_RATIO <= 1.0f);
 
