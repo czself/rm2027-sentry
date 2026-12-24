@@ -799,15 +799,15 @@
 #define FRICTION_SPEED_KD       0.0f     /* 当前关闭，避免放大测速噪声 */
 #define FRICTION_SPEED_MAX_OUT  8000.0f  /* [保护] 约为 C620 合法命令范围的 49% */
 
-/* [PID-供料速度] 电机侧 deg/s -> C610 电流命令；PI 补偿实测约 400 counts 库仑阻力。 */
-#define LOADER_SPEED_KP         3.5f      /* 等价 21 command/rpm */
-#define LOADER_SPEED_KI         15.0f     /* 按 dt 秒积分，Ti=Kp/Ki≈0.233 s；待实板复验 */
+/* [PID-供料速度] 电机侧 deg/s -> C610 电流命令；降低 PI 增益以缓和实测齿隙振荡，保留摩擦补偿。 */
+#define LOADER_SPEED_KP         2.2f      /* 等价 13.2 command/rpm */
+#define LOADER_SPEED_KI         8.0f      /* 按 dt 秒积分，Ti=Kp/Ki≈0.275 s；待实板复验 */
 #define LOADER_SPEED_KD         0.0f      /* 当前关闭 */
 #define LOADER_SPEED_MAX_OUT    4000.0f   /* [保护] C610 最大命令的 40% */
 #define LOADER_SPEED_I_MAX      1200.0f   /* [保护] 速度积分上限，取总输出限幅的 30% */
 
-/* [PID-供料位置外环] 电机侧 deg -> deg/s，只用于单发；一阶近似 tau≈71 ms，完成时间待实板复验。 */
-#define LOADER_ANGLE_KP         14.0f
+/* [PID-供料位置外环] 电机侧 deg -> deg/s，只用于单发；一阶近似 tau≈83 ms，齿隙稳定性与完成时间待实板复验。 */
+#define LOADER_ANGLE_KP         12.0f
 #define LOADER_ANGLE_KI         0.0f
 #define LOADER_ANGLE_KD         0.0f
 #define LOADER_ANGLE_MAX_OUT    9000.0f /* [保护] deg/s；电机 1500 rpm / 输出轴 41.7 rpm */
