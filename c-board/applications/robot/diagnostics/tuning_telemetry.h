@@ -14,6 +14,14 @@ extern "C" {
  * intervals; RxDrain discards partial commands and resynchronizes on overrun. */
 #define TUNING_RX_DMA_SIZE 512U
 #define TUNING_CMD_LINE_MAX 64U
+/* AXIS P/Y/L keep one identical JustFloat payload size (plus 4-byte tail). */
+#define TUNING_CHANNEL_COUNT 54U
+
+typedef enum {
+    TUNING_AXIS_PITCH = 0,
+    TUNING_AXIS_YAW = 1,
+    TUNING_AXIS_LOADER = 2,
+} TuningTelemetryAxis;
 
 typedef struct {
     uint32_t consumed;
@@ -35,6 +43,9 @@ bool TuningTelemetry_ParseAutoFireCommand(const char *line, bool *enabled);
 /** VF <finite gain>, range [0,2], with no heap/stdio parser dependencies. */
 bool TuningTelemetry_ParseVisionSpeedFfCommand(const char *line, float *gain);
 
+/** Exact AXIS P/Y/L commands; invalid input leaves the axis unchanged. */
+bool TuningTelemetry_ParseAxisCommand(const char *line, TuningTelemetryAxis *axis);
+
 /** Initialize the dedicated tuning UART without enabling generic logs. */
 bool TuningTelemetry_Init(void);
 
@@ -46,6 +57,8 @@ uint16_t TuningTelemetry_GetYawChannels(float channels[]);
 uint16_t TuningTelemetry_GetPitchChannels(float channels[]);
 /** Pitch channels + PID gains/trims + RC status and inputs (54 floats). */
 uint16_t TuningTelemetry_GetPitchTuningChannels(float channels[]);
+/** Loader + both friction motors + deliver state + shared RC/safety (54 floats). */
+uint16_t TuningTelemetry_GetDeliverTuningChannels(float channels[]);
 uint16_t TuningTelemetry_GetLoaderChannels(float channels[]);
 uint16_t TuningTelemetry_GetFrictionLeftChannels(float channels[]);
 uint16_t TuningTelemetry_GetFrictionRightChannels(float channels[]);

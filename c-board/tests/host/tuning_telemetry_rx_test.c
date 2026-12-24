@@ -17,6 +17,9 @@ static uint32_t produced;
 static char lines[8][TUNING_CMD_LINE_MAX];
 static size_t count;
 
+_Static_assert(TUNING_CHANNEL_COUNT == 54U,
+               "AXIS P/Y/L must keep the 54-float JustFloat payload");
+
 static void Capture(const char *line)
 {
     CHECK(count < sizeof(lines) / sizeof(lines[0]));
@@ -193,8 +196,32 @@ static void TestVisionSpeedFfCommand(void)
     CHECK(!TuningTelemetry_ParseVisionSpeedFfCommand("VF 1", NULL));
 }
 
+static void TestAxisCommand(void)
+{
+    TuningTelemetryAxis axis = TUNING_AXIS_PITCH;
+    CHECK(TuningTelemetry_ParseAxisCommand("AXIS L", &axis) && axis == TUNING_AXIS_LOADER);
+    CHECK(TuningTelemetry_ParseAxisCommand("AXIS Y", &axis) && axis == TUNING_AXIS_YAW);
+    CHECK(TuningTelemetry_ParseAxisCommand("AXIS P", &axis) && axis == TUNING_AXIS_PITCH);
+    const char *invalid[] = {"", "A", "AXIS", "AXIS ", "AXIS X", "AXIS l", "AXIS L extra",
+        "AXIS L ", "AXIS LL", "AXIS\tL", "AXIS Y ", " AXIS P"};
+    for (size_t i = 0U; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        CHECK(!TuningTelemetry_ParseAxisCommand(invalid[i], &axis));
+        CHECK(axis == TUNING_AXIS_PITCH);
+    }
+    CHECK(!TuningTelemetry_ParseAxisCommand(NULL, &axis));
+    CHECK(!TuningTelemetry_ParseAxisCommand("AXIS L", NULL));
+    /* The real DMA line parser must preserve an AXIS command across polls. */
+    Reset(0U);
+    WriteBytes("AXIS ", 5U); Poll(); CHECK(count == 0U);
+    WriteBytes("L\r\nAXIS P\n", 10U); Poll();
+    CHECK(count == 2U);
+    CHECK(TuningTelemetry_ParseAxisCommand(lines[0], &axis) && axis == TUNING_AXIS_LOADER);
+    CHECK(TuningTelemetry_ParseAxisCommand(lines[1], &axis) && axis == TUNING_AXIS_PITCH);
+}
+
 int main(void)
 {
+    TestAxisCommand();
     TestVisionSpeedFfCommand();
     TestAutoFireCommand();
     TestLines();

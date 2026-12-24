@@ -324,6 +324,7 @@ bool DJIMotorGetTuningSnapshot(const DJIMotorInstance *motor,
     memcpy(&snapshot->measure, &motor->measure, sizeof(snapshot->measure));
     memcpy(&snapshot->control, &motor->control_snapshot,
            sizeof(snapshot->control));
+    snapshot->online = motor->feedback_initialized != 0U && DaemonIsOnline(motor->daemon);
     valid = motor->feedback_initialized != 0U &&
             motor->control_snapshot_valid != 0U;
     RmCritical_Exit(state);

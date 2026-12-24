@@ -164,6 +164,23 @@ bool TuningTelemetry_ParseVisionSpeedFfCommand(const char *line, float *gain)
     return true;
 }
 
+bool TuningTelemetry_ParseAxisCommand(const char *line, TuningTelemetryAxis *axis)
+{
+    if (line == NULL || axis == NULL) {
+        return false;
+    }
+    if (strcmp(line, "AXIS P") == 0) {
+        *axis = TUNING_AXIS_PITCH;
+    } else if (strcmp(line, "AXIS Y") == 0) {
+        *axis = TUNING_AXIS_YAW;
+    } else if (strcmp(line, "AXIS L") == 0) {
+        *axis = TUNING_AXIS_LOADER;
+    } else {
+        return false;
+    }
+    return true;
+}
+
 #ifndef TUNING_TELEMETRY_RX_ONLY
 
 #include "chassis.h"
@@ -184,6 +201,8 @@ enum {
         (TUNING_MAX_CHANNEL_COUNT * (uint32_t)sizeof(float)) +
         TUNING_TAIL_SIZE,
 };
+_Static_assert(TUNING_CHANNEL_COUNT <= TUNING_MAX_CHANNEL_COUNT,
+               "Axis payload must fit the JustFloat DMA buffer");
 
 static uint8_t tuning_tx_frame[TUNING_MAX_FRAME_SIZE]
     __attribute__((aligned(4)));
@@ -196,7 +215,7 @@ static uint8_t tuning_rx_dma[TUNING_RX_DMA_SIZE];
 static volatile uint32_t tuning_rx_completed;
 static TuningTelemetryRx tuning_rx;
 static bool tuning_rx_started;
-static bool tuning_axis_yaw;
+static TuningTelemetryAxis tuning_axis = TUNING_AXIS_PITCH;
 #endif
 
 static uint16_t GetGimbalAxisChannels(bool pitch_axis, float channels[])
@@ -320,56 +339,14 @@ uint16_t TuningTelemetry_GetPitchChannels(float channels[])
     return GetGimbalAxisChannels(true, channels);
 }
 
-uint16_t TuningTelemetry_GetPitchTuningChannels(float channels[])
+/* All AXIS modes share exactly the same last 15 RC/safety channels. */
+static uint16_t AppendRemoteSafetyChannels(float channels[], uint16_t index)
 {
-    uint16_t index;
-    float angle_kp = 0.0f;
-    float angle_ki = 0.0f;
-    float angle_kd = 0.0f;
-    float speed_kp = 0.0f;
-    float speed_ki = 0.0f;
-    float speed_kd = 0.0f;
-    float trim_pitch = 0.0f;
-    float trim_yaw = 0.0f;
     RemoteControlState remote = {0};
     const Robot_Context_t *robot_context;
 
-    if (channels == NULL) {
-        return 0U;
-    }
-#if ROBOT_TUNING_TELEMETRY_ENABLE
-    index = GetGimbalAxisChannels(!tuning_axis_yaw, channels);
-#else
-    index = GetGimbalAxisChannels(true, channels);
-#endif
-    if (index == 0U) {
-        return 0U;
-    }
-
-#if ROBOT_TUNING_TELEMETRY_ENABLE
-    if (tuning_axis_yaw) {
-        (void)Gimbal_GetYawPidGains(&angle_kp, &angle_ki, &angle_kd,
-                                    &speed_kp, &speed_ki, &speed_kd);
-    } else
-#endif
-    {
-        (void)Gimbal_GetPitchPidGains(&angle_kp, &angle_ki, &angle_kd,
-                                      &speed_kp, &speed_ki, &speed_kd);
-    }
-    (void)Gimbal_GetVisionAimTrim(&trim_pitch, &trim_yaw);
     (void)Input_GetRemoteState(&remote);
     robot_context = RobotApp_GetContext();
-
-    channels[index++] = angle_kp;
-    channels[index++] = angle_ki;
-    channels[index++] = angle_kd;
-    channels[index++] = speed_kp;
-    channels[index++] = speed_ki;
-    channels[index++] = speed_kd;
-    channels[index++] = trim_pitch;
-    channels[index++] = trim_yaw;
-
-    /* Remote input and output-gate state for diagnosing RC no-response. */
     channels[index++] = (float)remote.link_online;
     channels[index++] = (float)remote.data_valid;
     channels[index++] = (float)remote.failsafe;
@@ -390,6 +367,117 @@ uint16_t TuningTelemetry_GetPitchTuningChannels(float channels[])
     channels[index++] = remote.axis_normalized[REMOTE_AXIS_RIGHT_X];
     channels[index++] = remote.axis_normalized[REMOTE_AXIS_RIGHT_Y];
     return index;
+}
+
+uint16_t TuningTelemetry_GetPitchTuningChannels(float channels[])
+{
+    uint16_t index;
+    float angle_kp = 0.0f;
+    float angle_ki = 0.0f;
+    float angle_kd = 0.0f;
+    float speed_kp = 0.0f;
+    float speed_ki = 0.0f;
+    float speed_kd = 0.0f;
+    float trim_pitch = 0.0f;
+    float trim_yaw = 0.0f;
+
+    if (channels == NULL) {
+        return 0U;
+    }
+#if ROBOT_TUNING_TELEMETRY_ENABLE
+    index = GetGimbalAxisChannels(tuning_axis != TUNING_AXIS_YAW, channels);
+#else
+    index = GetGimbalAxisChannels(true, channels);
+#endif
+    if (index == 0U) {
+        return 0U;
+    }
+
+#if ROBOT_TUNING_TELEMETRY_ENABLE
+    if (tuning_axis == TUNING_AXIS_YAW) {
+        (void)Gimbal_GetYawPidGains(&angle_kp, &angle_ki, &angle_kd,
+                                    &speed_kp, &speed_ki, &speed_kd);
+    } else
+#endif
+    {
+        (void)Gimbal_GetPitchPidGains(&angle_kp, &angle_ki, &angle_kd,
+                                      &speed_kp, &speed_ki, &speed_kd);
+    }
+    (void)Gimbal_GetVisionAimTrim(&trim_pitch, &trim_yaw);
+
+    channels[index++] = angle_kp;
+    channels[index++] = angle_ki;
+    channels[index++] = angle_kd;
+    channels[index++] = speed_kp;
+    channels[index++] = speed_ki;
+    channels[index++] = speed_kd;
+    channels[index++] = trim_pitch;
+    channels[index++] = trim_yaw;
+
+    return AppendRemoteSafetyChannels(channels, index);
+}
+
+uint16_t TuningTelemetry_GetDeliverTuningChannels(float channels[])
+{
+    DJIMotorTuningSnapshot loader = {0}, fl = {0}, fr = {0};
+    ShootTuningSnapshot deliver = {0};
+
+    if (channels == NULL) {
+        return 0U;
+    }
+    (void)Deliver_GetMotorTuningSnapshot(DELIVER_MOTOR_LOADER, &loader);
+    (void)Deliver_GetMotorTuningSnapshot(DELIVER_MOTOR_FRICTION_LEFT, &fl);
+    (void)Deliver_GetMotorTuningSnapshot(DELIVER_MOTOR_FRICTION_RIGHT, &fr);
+    (void)Deliver_GetTuningSnapshot(&deliver);
+
+    channels[0] = (float)RmTime_NowMs();
+    channels[1] = (float)loader.online;
+    channels[2] = (float)loader.measure.ecd;
+    channels[3] = loader.measure.total_angle;
+    channels[4] = loader.measure.total_angle / LOADER_GEAR_RATIO;
+    channels[5] = loader.measure.speed_aps;
+    channels[6] = (float)loader.measure.real_current;
+    channels[7] = loader.control.command_reference;
+    channels[8] = loader.control.angle.error;
+    channels[9] = loader.control.speed.reference;
+    channels[10] = loader.control.speed.measure;
+    channels[11] = loader.control.final_output;
+    channels[12] = LOADER_ANGLE_STEP;
+
+    /* Both friction speed PIDs use rad/s; keep raw feedback and PID signs. */
+    channels[13] = (float)fl.online;
+    channels[14] = fl.measure.speed_rad_s;
+    channels[15] = fl.control.speed.reference;
+    channels[16] = (float)fl.measure.real_current;
+    channels[17] = fl.control.final_output;
+    channels[18] = (float)fr.online;
+    channels[19] = fr.measure.speed_rad_s;
+    channels[20] = fr.control.speed.reference;
+    channels[21] = (float)fr.measure.real_current;
+    channels[22] = fr.control.final_output;
+
+    channels[23] = (float)deliver.deliver_state;
+    channels[24] = (float)deliver.friction_ready;
+    channels[25] = (float)deliver.single_active;
+    channels[26] = (float)deliver.pending_deliveries;
+    channels[27] = (float)deliver.single_start_count;
+    channels[28] = (float)deliver.single_timeout_count;
+    channels[29] = (float)deliver.loader_jam_state;
+    channels[30] = (float)deliver.loader_jam_retry_count;
+    channels[31] = (float)deliver.loader_jam_fault_count;
+    channels[32] = (float)deliver.input_deliver_mode;
+    channels[33] = (float)deliver.deliver_trigger_down;
+    channels[34] = (float)deliver.single_trigger_activation_count;
+#if ROBOT_PROFILE_SENTINEL
+    channels[35] = (float)Gimbal_IsSentinelAutoDeliverEnabled();
+    channels[36] = (float)Gimbal_IsSentinelFireAuthorized();
+#else
+    channels[35] = 0.0f;
+    channels[36] = 0.0f;
+#endif
+    channels[37] = 0.0f;
+    channels[38] = 0.0f;
+    return AppendRemoteSafetyChannels(channels, 39U);
 }
 
 uint16_t TuningTelemetry_GetLoaderChannels(float channels[])
@@ -500,6 +588,7 @@ static void TuningTelemetry_ProcessCommand(const char *line)
     float yaw_trim;
     bool auto_deliver_enabled;
     float speed_ff_gain;
+    TuningTelemetryAxis axis;
 
     if (TuningTelemetry_ParseVisionSpeedFfCommand(line, &speed_ff_gain)) {
         (void)Gimbal_SetVisionSpeedFfGain(speed_ff_gain);
@@ -630,12 +719,8 @@ static void TuningTelemetry_ProcessCommand(const char *line)
         Gimbal_ClearBenchYawReference();
         return;
     }
-    if (strcmp(line, "AXIS Y") == 0) {
-        tuning_axis_yaw = true;
-        return;
-    }
-    if (strcmp(line, "AXIS P") == 0) {
-        tuning_axis_yaw = false;
+    if (TuningTelemetry_ParseAxisCommand(line, &axis)) {
+        tuning_axis = axis;
         return;
     }
 }
@@ -741,6 +826,9 @@ static void TuningTelemetry_PollRx(UART_HandleTypeDef *uart)
 
 static uint16_t TuningTelemetry_FillChannels(float channels[])
 {
+    if (tuning_axis == TUNING_AXIS_LOADER) {
+        return TuningTelemetry_GetDeliverTuningChannels(channels);
+    }
     return TuningTelemetry_GetPitchTuningChannels(channels);
 }
 #endif

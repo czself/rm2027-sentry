@@ -115,6 +115,7 @@ typedef struct
 {
     DJI_Motor_Measure_s measure;
     DJIMotorControlSnapshot control;
+    bool online; /* CAN feedback alive, independent of commanded output. */
 } DJIMotorTuningSnapshot;
 
 /**
