@@ -68,9 +68,9 @@
  * 硬件就绪后改为 1。 */
 #define SENTINEL_REQUIRE_REFEREE 0U
 
-/* [标定] 7000 rpm 首轮试射的 3 m 等效弹速：物理估计 19.4 m/s、原点修正估计
- * 21.2 m/s 之间暂取 20.5 m/s；无有效裁判弹速时使用，待实弹复验。 */
-#define SENTINEL_FALLBACK_PELLET_SPEED_MPS 20.5f
+/* [标定] 60 mm 摩擦轮 @ 7000 rpm（轮缘 21.99 m/s），CAD 枪口距 Pitch 轴
+ * 194.8 mm（约 195 mm）；无有效裁判弹速时暂用 3 m 等效 19.8 m/s，待实弹复验。 */
+#define SENTINEL_FALLBACK_PELLET_SPEED_MPS 19.8f
 
 /* 实弹试射默认开启，无需在线命令；BC 0 可关闭，BC 1 [speed [drag_k]] 可调整。
  * 不指定在线弹速时优先使用有效裁判弹速，否则使用上述回退值。 */

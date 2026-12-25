@@ -2,11 +2,12 @@ camera: hik
 
 # gimbal_link -> camera_link 安装外参：xyz 单位 m，rpy 单位 rad。
 # camera_optical_joint 已用 -pi/2,0,-pi/2 完成光学坐标转换，此处仅描述安装偏移。
-# 基于 d=9.5 cm 机械间隙、相机在图传后 4 cm 与四发实弹录像的起始标定；
-# 待最终 PT/YT 零位校准及实弹复验，父坐标系始终为 gimbal_link。
+# SolidWorks yz云台总装.SLDASM：Pitch/枪管同轴原点 -> Hik MVL-HF0628M-6MPE 镜头中心。
+# 绿色垫高件由 3 mm 改为 28 mm，净升高 +25 mm，安装角度不变。
+# 保留原安装 roll/pitch，yaw 按 CAD 对称取 0；待 3 m 实弹 PT/YT 零位校准。
 gimbal2camera:
-  xyz: "\"0.0846 0.0043 0.1205\""
-  rpy: "\"-0.049895 -0.032919 0.001694\""
+  xyz: "\"0.0840 0.0000 0.0948\""
+  rpy: "\"-0.049895 -0.022480 0.000000\""
 
 detector_log_level: INFO
 tracker_log_level:  INFO
