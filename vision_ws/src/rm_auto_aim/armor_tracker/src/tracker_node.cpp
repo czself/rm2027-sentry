@@ -2,6 +2,8 @@
 #include "armor_tracker/tracker_node.hpp"
 
 // STD
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <vector>
 
@@ -83,7 +85,7 @@ ArmorTrackerNode::ArmorTrackerNode(const rclcpp::NodeOptions & options)
     Eigen::MatrixXd q(9, 9);
     double t = dt_, x = s2qxyz_, y = s2qyaw_, r = s2qr_;
     double q_x_x = pow(t, 4) / 4 * x, q_x_vx = pow(t, 3) / 2 * x, q_vx_vx = pow(t, 2) * x;
-    double q_y_y = pow(t, 4) / 4 * y, q_y_vy = pow(t, 3) / 2 * x, q_vy_vy = pow(t, 2) * y;
+    double q_y_y = pow(t, 4) / 4 * y, q_y_vy = pow(t, 3) / 2 * y, q_vy_vy = pow(t, 2) * y;
     double q_r = pow(t, 4) / 4 * r;
     // clang-format off
     //    xc      v_xc    yc      v_yc    za      v_za    yaw     v_yaw   r
@@ -104,8 +106,12 @@ ArmorTrackerNode::ArmorTrackerNode(const rclcpp::NodeOptions & options)
   r_yaw = declare_parameter("ekf.r_yaw", 0.02);
   auto u_r = [this](const Eigen::VectorXd & z) {
     Eigen::DiagonalMatrix<double, 4> r;
-    double x = r_xyz_factor;
-    r.diagonal() << abs(x * z[0]), abs(x * z[1]), abs(x * z[2]), r_yaw;
+    // Variance is in m^2: keep the tuned range scaling, but never claim
+    // sub-centimeter position noise when an axis crosses the frame origin.
+    constexpr double min_position_variance = 1e-4;
+    r.diagonal() << std::max(r_xyz_factor * std::abs(z[0]), min_position_variance),
+      std::max(r_xyz_factor * std::abs(z[1]), min_position_variance),
+      std::max(r_xyz_factor * std::abs(z[2]), min_position_variance), r_yaw;
     return r;
   };
   // P - error estimate covariance matrix
@@ -245,6 +251,9 @@ void ArmorTrackerNode::armorsCallback(const auto_aim_interfaces::msg::Armors::Sh
       tracker_->tracker_state == Tracker::TRACKING ||
       (tracker_->tracker_state == Tracker::TEMP_LOST && allow_temp_lost_publish)) {
       target_msg.tracking = true;
+      // Prediction remains aimable during TEMP_LOST, but only a current
+      // matched observation (including an armor switch) may advise firing.
+      target_msg.fire_advice = tracker_->tracker_state == Tracker::TRACKING;
       // Fill target message
       const auto & state = tracker_->target_state;
       target_msg.id = tracker_->tracked_id;

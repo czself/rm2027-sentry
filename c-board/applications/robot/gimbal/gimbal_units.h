@@ -2,6 +2,7 @@
 #define ROBOT_GIMBAL_UNITS_H
 
 #include <math.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -48,7 +49,7 @@ static inline float Gimbal_RadToDeg(float angle_rad)
  * vision_protocol.md §1.3），因此 (x, y) 就是目标相对云台**当前指向**的
  * 方位。绕 Z 轴俯视逆时针为正，与 IMU 累计 Yaw 同向。
  *
- * gimbal.c 只用其差值（yaw_target - yaw_now），因此传 yaw_hold_ref 进来自洽。
+ * 仅适用于水平平面；倾斜云台使用 Gimbal_TargetReferenceDeg() 的完整三维旋转。
  *
  * @param imu_yaw_now_deg 当前 IMU 累计 Yaw，deg
  * @param target_x        云台系目标 X，前为正，m
@@ -128,34 +129,99 @@ static inline float Gimbal_TargetPitchReferenceDeg(float target_x,
 }
 
 typedef struct {
+    float x, y, z;
+} GimbalVector3;
+
+/** ROS FLU R_odom_from_gimbal = Rz(yaw) Ry(IMU pitch) Rx(roll).
+ * IMU pitch is positive nose-down; yaw may be a multi-turn angle. */
+static inline GimbalVector3 Gimbal_RotateGimbalToOdom(
+    float x, float y, float z, float yaw_deg, float pitch_deg, float roll_deg)
+{
+    const float deg_to_rad = 0.01745329251994329577f;
+    if (!Gimbal_FloatIsFinite(x) || !Gimbal_FloatIsFinite(y) ||
+        !Gimbal_FloatIsFinite(z) || !Gimbal_FloatIsFinite(yaw_deg) ||
+        !Gimbal_FloatIsFinite(pitch_deg) || !Gimbal_FloatIsFinite(roll_deg)) {
+        return (GimbalVector3){Gimbal_NaNF(), Gimbal_NaNF(), Gimbal_NaNF()};
+    }
+    const float cy = cosf(remainderf(yaw_deg, 360.0f) * deg_to_rad);
+    const float sy = sinf(remainderf(yaw_deg, 360.0f) * deg_to_rad);
+    const float cp = cosf(pitch_deg * deg_to_rad), sp = sinf(pitch_deg * deg_to_rad);
+    const float cr = cosf(roll_deg * deg_to_rad), sr = sinf(roll_deg * deg_to_rad);
+    const float yr = cr * y - sr * z, zr = sr * y + cr * z;
+    const float xp = cp * x + sp * zr, zp = -sp * x + cp * zr;
+    return (GimbalVector3){cy * xp - sy * yr, sy * xp + cy * yr, zp};
+}
+
+typedef struct {
+    float yaw_deg, pitch_deg;
+} GimbalAimReference;
+
+/** Absolute world angles from a capture-time gimbal_link vector.
+ * Unwrap yaw near the capture yaw to preserve the motor's multi-turn contract. */
+static inline GimbalAimReference Gimbal_TargetReferenceDeg(
+    float base_yaw_deg, float base_pitch_deg, float base_roll_deg,
+    float x, float y, float z, float min_horizontal_m)
+{
+    const GimbalVector3 world = Gimbal_RotateGimbalToOdom(
+        x, y, z, base_yaw_deg, base_pitch_deg, base_roll_deg);
+    GimbalAimReference ref = {Gimbal_NaNF(), Gimbal_NaNF()};
+    const float horizontal = hypotf(world.x, world.y);
+    if (!Gimbal_FloatIsFinite(horizontal) || !Gimbal_FloatIsFinite(world.z) ||
+        !Gimbal_FloatIsFinite(min_horizontal_m) || min_horizontal_m < 0.0f ||
+        horizontal <= min_horizontal_m) {
+        return ref;
+    }
+    ref.yaw_deg = base_yaw_deg + remainderf(
+        Gimbal_RadToDeg(atan2f(world.y, world.x)) - remainderf(base_yaw_deg, 360.0f),
+        360.0f);
+    ref.pitch_deg = -Gimbal_RadToDeg(atan2f(world.z, horizontal));
+    return ref;
+}
+
+/** Check the UNCLAMPED solved aim, never the rate/soft-limited motor reference. */
+static inline bool Gimbal_ReferenceAligned(
+    GimbalAimReference ref, bool trajectory_valid,
+    float yaw_now_deg, float pitch_now_deg, float pitch_min_deg, float pitch_max_deg,
+    float yaw_tolerance_deg, float pitch_tolerance_deg)
+{
+    return trajectory_valid &&
+        Gimbal_FloatIsFinite(ref.yaw_deg) && Gimbal_FloatIsFinite(ref.pitch_deg) &&
+        Gimbal_FloatIsFinite(yaw_now_deg) && Gimbal_FloatIsFinite(pitch_now_deg) &&
+        ref.pitch_deg >= pitch_min_deg && ref.pitch_deg <= pitch_max_deg &&
+        fabsf(ref.yaw_deg - yaw_now_deg) <= yaw_tolerance_deg &&
+        fabsf(ref.pitch_deg - pitch_now_deg) <= pitch_tolerance_deg;
+}
+
+typedef struct {
     float comp_deg;
     float flight_time_s;
+    bool valid;   /* Finite, converged trajectory with positive flight time. */
+    bool clamped; /* Requested compensation exceeded max_comp_deg. */
 } GimbalBallisticSolution;
 
 /**
  * Projectile elevation correction and flight time to the target plane.
  * Target coordinates are capture-time gimbal_link (X forward, Y left, Z up).
  * The capture-time IMU pitch is negative when looking up. Convert the optical
- * direction to world horizontal distance/height before solving, then return
+ * direction with the full pitch/roll rotation before solving, then return
  * an upward (negative IMU pitch) correction limited to max_comp_deg.
  * flight_time_s is evaluated at the final solved launch angle BEFORE the
  * elevation correction is clamped. A clamped correction therefore does not
  * imply that the projectile still reaches the specified target height.
- * Inputs or trajectories rejected by the elevation solver return {0, 0}.
+ * muzzle_forward_m is the pivot-to-exit distance ALONG the solved tube axis.
+ * Each iteration subtracts L*cos(theta), L*sin(theta) from pivot-frame range
+ * and height; the exit moves with the final launch angle, not capture attitude.
+ * Inputs or trajectories rejected by the elevation solver return {0}.
  * If numeric cancellation makes a positive finite flight time unavailable,
  * flight_time_s is zero while the legacy elevation correction is preserved.
  */
 static inline GimbalBallisticSolution Gimbal_BallisticSolve(
     float slant_x_m, float slant_y_m, float slant_z_m,
-    float base_pitch_imu_deg, float speed_mps, float drag_k_per_m,
-    float max_comp_deg)
+    float base_pitch_imu_deg, float base_roll_deg,
+    float speed_mps, float drag_k_per_m, float max_comp_deg, float muzzle_forward_m)
 {
-    const float deg_to_rad = 0.01745329251994329577f;
     const float rad_to_deg = 57.29577951308232f;
     const float gravity_m_s2 = 9.80665f;
-    float range_m;
-    float pitch_delta_deg;
-    float elev_rad;
     float distance_m;
     float height_m;
     float z_aim;
@@ -163,35 +229,32 @@ static inline GimbalBallisticSolution Gimbal_BallisticSolve(
     float theta_launch;
     float cos_launch;
     float flight_time_s;
-    GimbalBallisticSolution result = {0.0f, 0.0f};
+    bool converged = false;
+    GimbalBallisticSolution result = {0};
 
     if (!Gimbal_FloatIsFinite(slant_x_m) ||
         !Gimbal_FloatIsFinite(slant_y_m) ||
         !Gimbal_FloatIsFinite(slant_z_m) ||
         !Gimbal_FloatIsFinite(base_pitch_imu_deg) ||
+        !Gimbal_FloatIsFinite(base_roll_deg) ||
         !Gimbal_FloatIsFinite(speed_mps) ||
         !Gimbal_FloatIsFinite(drag_k_per_m) ||
         !Gimbal_FloatIsFinite(max_comp_deg) ||
+        !Gimbal_FloatIsFinite(muzzle_forward_m) || muzzle_forward_m < 0.0f ||
+        fabsf(base_pitch_imu_deg) >= 85.0f || fabsf(base_roll_deg) >= 85.0f ||
         speed_mps < 5.0f || speed_mps > 100.0f ||
         drag_k_per_m < 0.0f || drag_k_per_m > 0.5f ||
         max_comp_deg <= 0.0f) {
         return result;
     }
 
-    range_m = sqrtf(slant_x_m * slant_x_m + slant_y_m * slant_y_m +
-                    slant_z_m * slant_z_m);
-    pitch_delta_deg = Gimbal_TargetPitchReferenceDeg(
-        slant_x_m, slant_y_m, slant_z_m, 0.05f);
-    if (!Gimbal_FloatIsFinite(range_m) ||
-        !Gimbal_FloatIsFinite(pitch_delta_deg)) {
+    if (hypotf(slant_x_m, slant_y_m) <= 0.05f) {
         return result;
     }
-    elev_rad = -(base_pitch_imu_deg + pitch_delta_deg) * deg_to_rad;
-    if (!Gimbal_FloatIsFinite(elev_rad)) {
-        return result;
-    }
-    distance_m = range_m * cosf(elev_rad);
-    height_m = range_m * sinf(elev_rad);
+    const GimbalVector3 level = Gimbal_RotateGimbalToOdom(
+        slant_x_m, slant_y_m, slant_z_m, 0.0f, base_pitch_imu_deg, base_roll_deg);
+    distance_m = hypotf(level.x, level.y);
+    height_m = level.z;
     if (!Gimbal_FloatIsFinite(distance_m) ||
         !Gimbal_FloatIsFinite(height_m) || distance_m <= 0.05f) {
         return result;
@@ -201,24 +264,25 @@ static inline GimbalBallisticSolution Gimbal_BallisticSolve(
     for (uint32_t i = 0U; i < 12U; i++) {
         const float theta = atan2f(z_aim, distance_m);
         const float cos_t = cosf(theta);
+        const float exit_distance_m = distance_m - muzzle_forward_m * cos_t;
         float time_s;
         float z_hit;
         float dz;
 
-        if (cos_t <= 0.1f) {
+        if (cos_t <= 0.1f || exit_distance_m <= 0.05f) {
             return result;
         }
         if (drag_k_per_m <= 1e-6f) {
-            time_s = distance_m / (speed_mps * cos_t);
+            time_s = exit_distance_m / (speed_mps * cos_t);
         } else {
-            const float drag_distance = drag_k_per_m * distance_m;
+            const float drag_distance = drag_k_per_m * exit_distance_m;
             if (drag_distance >= 2.0f) {
                 return result;
             }
             time_s = (expf(drag_distance) - 1.0f) /
                      (drag_k_per_m * speed_mps * cos_t);
         }
-        z_hit = speed_mps * sinf(theta) * time_s -
+        z_hit = muzzle_forward_m * sinf(theta) + speed_mps * sinf(theta) * time_s -
                 0.5f * gravity_m_s2 * time_s * time_s;
         dz = height_m - z_hit;
         z_aim += dz;
@@ -226,6 +290,7 @@ static inline GimbalBallisticSolution Gimbal_BallisticSolve(
             return result;
         }
         if (fabsf(dz) < 1e-4f) {
+            converged = true;
             break;
         }
     }
@@ -236,21 +301,24 @@ static inline GimbalBallisticSolution Gimbal_BallisticSolve(
         return result;
     }
     result.comp_deg = comp_deg < -max_comp_deg ? -max_comp_deg : comp_deg;
+    result.clamped = comp_deg < -max_comp_deg;
 
     cos_launch = cosf(theta_launch);
-    if (cos_launch <= 0.0f) {
+    const float exit_distance_m = distance_m - muzzle_forward_m * cos_launch;
+    if (cos_launch <= 0.0f || exit_distance_m <= 0.05f) {
         return result;
     }
     if (drag_k_per_m <= 1e-6f) {
-        flight_time_s = distance_m / (speed_mps * cos_launch);
+        flight_time_s = exit_distance_m / (speed_mps * cos_launch);
     } else {
-        flight_time_s = (expf(drag_k_per_m * distance_m) - 1.0f) /
+        flight_time_s = (expf(drag_k_per_m * exit_distance_m) - 1.0f) /
                         (drag_k_per_m * speed_mps * cos_launch);
     }
     if (!Gimbal_FloatIsFinite(flight_time_s) || flight_time_s <= 0.0f) {
         return result;
     }
     result.flight_time_s = flight_time_s;
+    result.valid = converged;
     return result;
 }
 
@@ -264,8 +332,8 @@ static inline float Gimbal_BallisticPitchCompDeg(float slant_x_m,
                                                 float max_comp_deg)
 {
     return Gimbal_BallisticSolve(slant_x_m, slant_y_m, slant_z_m,
-                                 base_pitch_imu_deg, speed_mps,
-                                 drag_k_per_m, max_comp_deg).comp_deg;
+                                 base_pitch_imu_deg, 0.0f, speed_mps,
+                                 drag_k_per_m, max_comp_deg, 0.0f).comp_deg;
 }
 
 /** 世界系云台角速度 = 底盘基座角速度 + 云台相对底盘角速度。 */
@@ -342,10 +410,15 @@ static inline float Gimbal_GravitySpringFeedforward(float pitch_imu_deg,
     return output;
 }
 
-/**
- * 根据已估算的底盘基座角速度计算扰动补偿电流。
- * 正基座角速度需要负电流前馈抵消。
- */
+/* One control-period LPF step; caller validates data/config and seeds on entry. */
+static inline float Gimbal_BaseRateLowPassStep(float previous_rad_s,
+                                              float raw_rad_s,
+                                              float previous_weight)
+{
+    return previous_rad_s * previous_weight + raw_rad_s * (1.0f - previous_weight);
+}
+
+/* 正基座角速度需要负命令前馈抵消；gain 单位为 command/(rad/s)。 */
 static inline float Gimbal_BaseRateCurrentFeedforward(
     float base_rate_rad_s,
     float gain,

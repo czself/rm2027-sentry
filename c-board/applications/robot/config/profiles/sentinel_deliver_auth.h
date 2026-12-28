@@ -17,6 +17,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <math.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -119,6 +120,27 @@ typedef struct {
 /** Geometric half-window in degrees; invalid input returns a finite bound. */
 float SentinelFireAuth_AdaptiveErrorLimitDeg(float distance_m, float half_width_m,
                                              float min_deg, float max_deg);
+
+/* Smoothly approach the long-range floor without changing near-range geometry.
+ * Smoothstep has zero endpoint slopes, avoiding a threshold jump at either end. */
+static inline float SentinelFireAuth_RangeErrorLimitDeg(
+    float distance_m, float half_width_m, float min_deg, float max_deg,
+    float tighten_start_m, float tighten_end_m)
+{
+    const float limit = SentinelFireAuth_AdaptiveErrorLimitDeg(
+        distance_m, half_width_m, min_deg, max_deg);
+    if (!isfinite(tighten_start_m) || !isfinite(tighten_end_m) ||
+        tighten_start_m < 0.3f || tighten_end_m <= tighten_start_m ||
+        !isfinite(distance_m) || distance_m <= tighten_start_m) {
+        return limit;
+    }
+    if (distance_m >= tighten_end_m) {
+        return fminf(limit, min_deg);
+    }
+    const float t = (distance_m - tighten_start_m) / (tighten_end_m - tighten_start_m);
+    const float blend = t * t * (3.0f - 2.0f * t);
+    return limit + (fminf(limit, min_deg) - limit) * blend;
+}
 
 void SentinelFireAuth_Init(SentinelFireAuthState *state);
 

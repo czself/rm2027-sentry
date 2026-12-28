@@ -8,6 +8,9 @@
 
 #include "gimbal_units.h"
 
+/* Covers 6 m flight time plus perception/control and loader delay. */
+#define GIMBAL_ANTISPIN_MAX_PREDICT_S 0.70f
+
 typedef struct {
     float spin_enter_rad_s;
     float spin_exit_rad_s;
@@ -15,7 +18,7 @@ typedef struct {
     float max_predict_s;
     float min_radius_m;
     float max_radius_m;
-    float fire_window_deg;
+    float fire_window_deg; /* Maximum half-window, further limited by geometry. */
 } GimbalAntiSpinConfig;
 
 typedef struct {
@@ -27,6 +30,7 @@ typedef struct {
     float aim_x_m;
     float aim_y_m;
     float aim_z_m;
+    /* Derivatives of WORLD yaw/IMU pitch (not tilted local Euler angles). */
     float aim_yaw_rate_deg_s;
     float aim_pitch_rate_deg_s;
     /* True for every valid center-to-plate solve, including stationary targets.
@@ -62,6 +66,25 @@ static inline bool GimbalAntiSpin_ConfigValid(const GimbalAntiSpinConfig *cfg)
            cfg->max_predict_s >= 0.0f && cfg->min_radius_m > 0.0f &&
            cfg->max_radius_m >= cfg->min_radius_m &&
            cfg->fire_window_deg >= 0.0f && cfg->fire_window_deg <= 180.0f;
+}
+
+/* The wire has no armor-size bit: hero (target ID 1) and two-panel balance
+ * robots use 225 mm; otherwise conservatively use 135 mm. For a center ray,
+ * its intersection with the rotating plate is r*tan(phase) from plate center,
+ * so |phase| <= atan(half_width/r). This includes plate foreshortening.
+ * At the supported r=0.12..0.50 m, small armor gives 7.69..14 deg; large
+ * armor is capped at 22 deg. Never widen a geometric bound to a fixed minimum. */
+static inline float GimbalAntiSpin_FireHalfWindowDeg(
+    uint8_t target_id, uint8_t panels_num, float radius_m, float max_deg)
+{
+    if (!Gimbal_FloatIsFinite(radius_m) || radius_m <= 0.0f ||
+        !Gimbal_FloatIsFinite(max_deg) || max_deg < 0.0f) {
+        return 0.0f;
+    }
+    const bool large_armor = target_id == 1U || panels_num == 2U;
+    const float half_width_m = large_armor ? 0.1125f : 0.0675f;
+    const float cap_deg = fminf(max_deg, large_armor ? 22.0f : 14.0f);
+    return fminf(cap_deg, atanf(half_width_m / radius_m) * 57.29577951308232f);
 }
 
 /**
@@ -261,20 +284,19 @@ static inline void GimbalAntiSpin_Solve(
         const float next_x_level = next_xc - best_radius * cosf(next_angle);
         const float next_y_level = next_yc - best_radius * sinf(next_angle);
         const float next_z_level = best_z + velocity_z_level * dt;
-        const float next_x = cp * next_x_level - sp * next_z_level;
-        const float next_z_pitch = sp * next_x_level + cp * next_z_level;
-        const float next_y = cr * next_y_level + sr * next_z_pitch;
-        const float next_z = -sr * next_y_level + cr * next_z_pitch;
-        const float horizontal = hypotf(aim_x, aim_y);
-        const float next_horizontal = hypotf(next_x, next_y);
-        if (Gimbal_FloatIsFinite(next_x) && Gimbal_FloatIsFinite(next_y) &&
-            Gimbal_FloatIsFinite(next_z) && Gimbal_FloatIsFinite(horizontal) &&
+        /* Reference derivatives belong to world angles too. Constant capture
+         * yaw cancels; measure them before restoring gimbal pitch/roll. */
+        const float horizontal = hypotf(aim_x_level, aim_y_level);
+        const float next_horizontal = hypotf(next_x_level, next_y_level);
+        if (Gimbal_FloatIsFinite(next_x_level) && Gimbal_FloatIsFinite(next_y_level) &&
+            Gimbal_FloatIsFinite(next_z_level) && Gimbal_FloatIsFinite(horizontal) &&
             Gimbal_FloatIsFinite(next_horizontal) &&
             horizontal > 1e-6f && next_horizontal > 1e-6f) {
             const float yaw_rate = remainderf(
-                atan2f(next_y, next_x) - atan2f(aim_y, aim_x), two_pi) * rad_to_deg / dt;
-            const float pitch_rate = (atan2f(aim_z, horizontal) -
-                atan2f(next_z, next_horizontal)) * rad_to_deg / dt;
+                atan2f(next_y_level, next_x_level) - atan2f(aim_y_level, aim_x_level),
+                two_pi) * rad_to_deg / dt;
+            const float pitch_rate = (atan2f(best_z, horizontal) -
+                atan2f(next_z_level, next_horizontal)) * rad_to_deg / dt;
             if (Gimbal_FloatIsFinite(yaw_rate) && Gimbal_FloatIsFinite(pitch_rate)) {
                 out->aim_yaw_rate_deg_s = fmaxf(-180.0f, fminf(180.0f, yaw_rate));
                 out->aim_pitch_rate_deg_s = fmaxf(-180.0f, fminf(180.0f, pitch_rate));
@@ -286,7 +308,8 @@ static inline void GimbalAntiSpin_Solve(
     out->center_locked = center_locked;
     out->best_plate_angle_deg = best_diff * rad_to_deg;
     out->fire_window_ok = !center_locked ||
-        fabsf(out->best_plate_angle_deg) <= cfg->fire_window_deg;
+        fabsf(out->best_plate_angle_deg) <= GimbalAntiSpin_FireHalfWindowDeg(
+            target_id, panels_num, best_radius, cfg->fire_window_deg);
 }
 
 /* Shared input for the coupled solver: kinematics remain in gimbal_link. */
@@ -298,7 +321,7 @@ typedef struct {
 
 typedef struct {
     bool enabled;
-    float speed_mps, drag_k, max_comp_deg, mech_delay_s;
+    float speed_mps, drag_k, max_comp_deg, mech_delay_s, muzzle_forward_m;
 } GimbalAntiSpinBallistics;
 
 /** Two fixed-point ToF updates for BC1; BC0 is exactly one optical solve.
@@ -321,7 +344,7 @@ static inline GimbalBallisticSolution GimbalAntiSpin_SolveWithBallistics(
     for (unsigned pass = 0U; pass < passes; ++pass) {
         if (b->enabled) {
             solution = Gimbal_BallisticSolve(aim_x, aim_y, aim_z, r->pitch_deg,
-                b->speed_mps, b->drag_k, b->max_comp_deg);
+                r->roll_deg, b->speed_mps, b->drag_k, b->max_comp_deg, b->muzzle_forward_m);
         }
         const float predict = r->lead_s + solution.flight_time_s +
                               (b->enabled ? b->mech_delay_s : 0.0f);
@@ -333,7 +356,7 @@ static inline GimbalBallisticSolution GimbalAntiSpin_SolveWithBallistics(
     }
     if (b->enabled) {
         solution = Gimbal_BallisticSolve(aim_x, aim_y, aim_z, r->pitch_deg,
-            b->speed_mps, b->drag_k, b->max_comp_deg);
+            r->roll_deg, b->speed_mps, b->drag_k, b->max_comp_deg, b->muzzle_forward_m);
     }
     return solution;
 }

@@ -35,6 +35,9 @@ static RmVisionTelemetry latest_telemetry;
 static bool telemetry_valid;
 static bool nav_valid;
 static uint32_t nav_rx_ms;
+static uint32_t last_target_rx_ms;
+static bool target_rx_valid;
+static uint32_t target_timeout_ms;
 static bool nav_active;
 static RmVisionLinkState link_state;
 
@@ -108,6 +111,8 @@ static void Vision_RxCallback(void)
     state = RmCritical_Enter();
     armed = link_state.auto_align_enabled;
     if ((rx_mask & RM_VISION_RX_TARGET) != 0U) {
+        last_target_rx_ms = RmTime_NowMs();
+        target_rx_valid = true;
         finite = RmVisionTarget_HasFiniteState(&decoded_target);
         tracking = (decoded_target.flags & RM_VISION_TARGET_FLAG_TRACKING) != 0U;
         RmVisionLinkState_ConsumeFrame(&link_state, finite, tracking);
@@ -298,6 +303,9 @@ bool RmVisionLink_Init(const RmVisionLinkConfig *config)
     telemetry_valid = false;
     nav_valid = false;
     nav_rx_ms = 0U;
+    last_target_rx_ms = 0U;
+    target_rx_valid = false;
+    target_timeout_ms = daemon_conf.timeout_ms;
     nav_active = false;
     tx_seq = 0U;
     tracker_reset_pulse = false;
@@ -383,10 +391,26 @@ bool RmVisionLink_HasTarget(void)
     }
 
     state = RmCritical_Enter();
-    usable = RmVisionLinkState_HasTarget(&link_state);
+    usable = RmVisionLinkState_HasTarget(&link_state) && target_rx_valid &&
+             (uint32_t)(RmTime_NowMs() - last_target_rx_ms) <= target_timeout_ms;
     RmCritical_Exit(state);
 
     return usable && DaemonIsOnline(vision_daemon);
+}
+
+uint32_t RmVisionLink_TargetAgeMs(uint32_t now_ms)
+{
+    RmCriticalState state = RmCritical_Enter();
+    uint32_t age_ms = target_rx_valid
+        ? (uint32_t)(now_ms - last_target_rx_ms) : UINT32_MAX;
+    RmCritical_Exit(state);
+    return age_ms;
+}
+
+bool RmVisionLink_TargetIsFresh(uint32_t now_ms, uint32_t max_age_ms)
+{
+    uint32_t age_ms = RmVisionLink_TargetAgeMs(now_ms);
+    return age_ms != UINT32_MAX && age_ms <= max_age_ms;
 }
 
 bool RmVisionLink_GetTarget(RmVisionTarget *out)
@@ -399,7 +423,8 @@ bool RmVisionLink_GetTarget(RmVisionTarget *out)
     }
 
     state = RmCritical_Enter();
-    valid = RmVisionLinkState_HasValidTarget(&link_state);
+    valid = RmVisionLinkState_HasValidTarget(&link_state) && target_rx_valid &&
+            (uint32_t)(RmTime_NowMs() - last_target_rx_ms) <= target_timeout_ms;
     if (valid) {
         *out = latest_target;
     }

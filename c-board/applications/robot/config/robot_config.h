@@ -304,6 +304,9 @@
 #ifndef REFEREE_UART
 #define REFEREE_UART                     huart1 /* [固定] 裁判系统串口 */
 #endif
+#ifndef REFEREE_RX_STALE_MS
+#define REFEREE_RX_STALE_MS              500U
+#endif
 #define REFEREE_CHASSIS_POWER_NOMINAL    80.0f /* [核心] 底盘功率缩放基准，W */
 #define REFEREE_CHASSIS_SCALE_MIN        0.30f /* [保护] 功率限制时最小速度比例 */
 #define REFEREE_HEAT_STOP_RATIO          0.95f /* [保护] 达到热量上限 95% 后禁止供料 */
@@ -624,6 +627,9 @@
 #ifndef VISION_BALLISTIC_MAX_COMP_DEG
 #define VISION_BALLISTIC_MAX_COMP_DEG   15.0f
 #endif
+#ifndef GIMBAL_MUZZLE_FORWARD_M
+#define GIMBAL_MUZZLE_FORWARD_M        0.0f /* Pitch pivot to tube exit along tube axis */
+#endif
 
 /*
  * [核心-调试] 自动跟随所需的上位机侧参数。裁判系统启用后应改为从比赛信息读取，
@@ -665,9 +671,15 @@
 #define YAW_SPEED_I_MAX         4000.0f  /* [保护] 速度积分项限幅 */
 
 /* [核心-小陀螺 Yaw 前馈] 底盘基座角速度(rad/s) -> GM6020 电流补偿。 */
+#ifndef YAW_BASE_RATE_CURRENT_FF_K
 #define YAW_BASE_RATE_CURRENT_FF_K          900.0f   /* 前馈增益；过大将顺逆向不对称 */
+#endif
+#ifndef YAW_BASE_RATE_CURRENT_FF_MAX
 #define YAW_BASE_RATE_CURRENT_FF_MAX        10000.0f /* [保护] 前馈绝对限幅 */
+#endif
+#ifndef YAW_BASE_RATE_FF_LPF
 #define YAW_BASE_RATE_FF_LPF                0.85f    /* 旧值权重，越大越平滑/滞后 */
+#endif
 #define YAW_BASE_RATE_FF_DEADBAND_RAD_S     0.20f    /* 小于该基座角速度不补偿 */
 
 /* [PID-Pitch 角度外环] IMU Pitch 误差(deg) -> 速度参考(deg/s)，始终运行。 */
@@ -692,8 +704,12 @@
 #ifndef PITCH_SPEED_KD
 #define PITCH_SPEED_KD          0.0f
 #endif
+#ifndef PITCH_SPEED_MAX_OUT
 #define PITCH_SPEED_MAX_OUT     15000.0f /* [保护] 速度 PID 总输出限幅 */
+#endif
+#ifndef PITCH_SPEED_I_MAX
 #define PITCH_SPEED_I_MAX       5000.0f  /* [保护] 速度积分项限幅 */
+#endif
 
 /* Pitch重力补偿
  * 约定:

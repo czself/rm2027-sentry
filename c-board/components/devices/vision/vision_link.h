@@ -100,10 +100,18 @@ bool RmVisionLink_GetTelemetry(RmVisionTelemetry *out);
 /**
  * @brief 是否可以把视觉目标用于云台控制。
  *
- * 四个条件同时成立才为真：链路在线、自动跟随已开启、跟踪器 TRACKING=1、
- * 浮点状态有限。任一不满足都返回 false，调用方应退回手动控制。
+ * 链路在线、感知包年龄不超过配置 timeout_ms、自动跟随已开启、
+ * 跟踪器 TRACKING=1、浮点状态有限时才为真，否则退回手动控制。
  */
 bool RmVisionLink_HasTarget(void);
+
+/** Age of the latest CRC/length-valid perception packet (0xA5), in ms.
+ * NAV heartbeats never refresh this clock. UINT32_MAX means no packet yet.
+ * Age uses wrap-safe uint32_t subtraction, independently of link health. */
+uint32_t RmVisionLink_TargetAgeMs(uint32_t now_ms);
+
+/** Inclusive perception-age check; false until the first perception packet. */
+bool RmVisionLink_TargetIsFresh(uint32_t now_ms, uint32_t max_age_ms);
 
 /**
  * @brief 取最近一帧自动跟随开启时接收的有限值目标副本。

@@ -7,13 +7,17 @@
 
 #include "robot_config.h"
 #include "usart.h"
+#include <string.h>
 
 #if REFEREE_ENABLE
 #include "rm_referee.h"
+#include "rm_time.h"
+#include "rm_critical.h"
 #endif
 #include "user_lib.h"
 
 static MinimalRefereeData_t g_ref_data;
+static MinimalRefereeFreshness g_ref_freshness;
 
 #if REFEREE_ENABLE
 static referee_info_t *g_referee = NULL;
@@ -21,6 +25,8 @@ static referee_info_t *g_referee = NULL;
 
 void MinimalReferee_Init(void)
 {
+	memset(&g_ref_data, 0, sizeof(g_ref_data));
+	memset(&g_ref_freshness, 0, sizeof(g_ref_freshness));
     g_ref_data.online = 0U;
     g_ref_data.robot_id = 0U;
     g_ref_data.chassis_power_limit = 0U;
@@ -44,6 +50,9 @@ void MinimalReferee_Update(void)
         return;
     }
 
+    RefereeRxStatus rx;
+    RmCriticalState guard = RmCritical_Enter();
+    RefereeGetRxStatus(&rx);
     g_ref_data.robot_id = g_referee->GameRobotState.robot_id;
     g_ref_data.robot_color = (g_ref_data.robot_id > 10U) ? 1U : 0U;
     g_ref_data.chassis_power_limit = g_referee->GameRobotState.chassis_power_limit;
@@ -53,7 +62,13 @@ void MinimalReferee_Update(void)
     g_ref_data.deliver_initial_speed = g_referee->ShootData.initial_speed;
     g_ref_data.power_management_chassis_output = g_referee->GameRobotState.power_management_chassis_output;
     g_ref_data.power_management_delivery_output = g_referee->GameRobotState.power_management_delivery_output;
-    g_ref_data.online = (g_ref_data.robot_id != 0U) ? 1U : 0U;
+    g_ref_freshness.last_rx_ms = rx.last_rx_ms;
+    g_ref_freshness.last_shoot_ms = rx.last_shoot_ms;
+    g_ref_freshness.rx_received = rx.rx_received;
+    g_ref_freshness.shoot_received = rx.shoot_received;
+    RmCritical_Exit(guard);
+    g_ref_data.online = (g_ref_data.robot_id != 0U && rx.rx_received != 0U &&
+        (uint32_t)(RmTime_NowMs() - rx.last_rx_ms) <= REFEREE_RX_STALE_MS) ? 1U : 0U;
 #else
     g_ref_data.online = 0U;
 #endif
@@ -62,6 +77,11 @@ void MinimalReferee_Update(void)
 const MinimalRefereeData_t *MinimalReferee_GetData(void)
 {
     return &g_ref_data;
+}
+
+const MinimalRefereeFreshness *MinimalReferee_GetFreshness(void)
+{
+    return &g_ref_freshness;
 }
 
 uint8_t MinimalReferee_AllowChassis(void)

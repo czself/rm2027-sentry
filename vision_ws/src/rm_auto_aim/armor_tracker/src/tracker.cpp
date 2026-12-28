@@ -12,6 +12,7 @@
 
 // STD
 #include <cfloat>
+#include <cmath>
 #include <memory>
 #include <string>
 
@@ -107,7 +108,9 @@ void Tracker::update(const Armors::SharedPtr & armors_msg)
     } else if (same_id_armors_count == 1 && yaw_diff > max_match_yaw_diff_) {
       // Matched armor not found, but there is only one armor with the same id
       // and yaw has jumped, take this case as the target is spinning and armor jumped
+      tracked_armor = same_id_armor;
       handleArmorJump(same_id_armor);
+      matched = true;
     } else {
       // No matched armor found
       RCLCPP_WARN(rclcpp::get_logger("armor_tracker"), "No matched armor found!");
@@ -170,7 +173,7 @@ void Tracker::initEKF(const Armor & a)
   dz = 0, another_r = r;
   target_state << xc, 0, yc, 0, za, 0, yaw, 0, r;
 
-  ekf.setState(target_state);
+  ekf.reset(target_state);
 }
 
 void Tracker::updateArmorsNum(const Armor & armor)
@@ -186,34 +189,59 @@ void Tracker::updateArmorsNum(const Armor & armor)
 
 void Tracker::handleArmorJump(const Armor & current_armor)
 {
-  double yaw = orientationToYaw(current_armor.pose.orientation);
-  target_state(6) = yaw;
+  const double measured_yaw = orientationToYaw(current_armor.pose.orientation);
   updateArmorsNum(current_armor);
-  // Only 4 armors has 2 radius and height
-  if (tracked_armors_num == ArmorsNum::NORMAL_4) {
-    dz = target_state(4) - current_armor.pose.position.z;
-    target_state(4) = current_armor.pose.position.z;
+
+  // Re-index the predicted plate by a discrete phase offset, leaving the
+  // continuous yaw residual available to correct v_yaw in this frame.
+  const double plate_step = 2 * std::acos(-1.0) / static_cast<int>(tracked_armors_num);
+  const auto plate_jump = std::lround((measured_yaw - target_state(6)) / plate_step);
+  target_state(6) += plate_jump * plate_step;
+  const double previous_za = target_state(4);
+  const bool switched_pair = tracked_armors_num == ArmorsNum::NORMAL_4 && plate_jump % 2 != 0;
+  if (switched_pair) {
+    // dz is alternate height minus current height. Predict the new height
+    // before using this observation; an opposite plate stays on the same pair.
+    target_state(4) += dz;
     std::swap(target_state(8), another_r);
   }
   RCLCPP_WARN(rclcpp::get_logger("armor_tracker"), "Armor jump!");
 
-  // If position difference is larger than max_match_distance_,
-  // take this case as the ekf diverged, reset the state
+  // A large remaining position error is a divergence, not just a plate switch.
   auto p = current_armor.pose.position;
   Eigen::Vector3d current_p(p.x, p.y, p.z);
   Eigen::Vector3d infer_p = getArmorPositionFromState(target_state);
   if ((current_p - infer_p).norm() > max_match_distance_) {
-    double r = target_state(8);
+    double r = target_state(8), yaw = target_state(6);
     target_state(0) = p.x + r * cos(yaw);  // xc
     target_state(1) = 0;                   // vxc
     target_state(2) = p.y + r * sin(yaw);  // yc
     target_state(3) = 0;                   // vyc
     target_state(4) = p.z;                 // za
     target_state(5) = 0;                   // vza
+    ekf.reset(target_state);
     RCLCPP_ERROR(rclcpp::get_logger("armor_tracker"), "Reset State!");
+  } else {
+    ekf.setState(target_state);
   }
 
-  ekf.setState(target_state);
+  // Add variances: 5 cm height/radius, 0.1 rad phase, 0.5 rad/s spin rate.
+  // Keep velocity means and cross-covariances; do not interpret plate spacing
+  // as angular motion or make the newly selected plate artificially certain.
+  Eigen::VectorXd jump_variance = Eigen::VectorXd::Zero(9);
+  jump_variance(4) = 0.05 * 0.05;
+  jump_variance(6) = 0.1 * 0.1;
+  jump_variance(7) = 0.5 * 0.5;
+  jump_variance(8) = 0.05 * 0.05;
+  ekf.inflateCovariance(jump_variance);
+
+  // setState/inflateCovariance synchronize the prior consumed by update().
+  // Fuse this frame exactly once, against the re-indexed predicted plate.
+  measurement = Eigen::Vector4d(p.x, p.y, p.z, measured_yaw);
+  target_state = ekf.update(measurement);
+  if (switched_pair) {
+    dz = previous_za - target_state(4);
+  }
 }
 
 double Tracker::orientationToYaw(const geometry_msgs::msg::Quaternion & q)

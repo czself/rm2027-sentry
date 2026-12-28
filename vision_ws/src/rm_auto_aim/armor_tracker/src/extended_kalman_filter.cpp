@@ -13,6 +13,8 @@ ExtendedKalmanFilter::ExtendedKalmanFilter(
   jacobian_h(j_h),
   update_Q(u_q),
   update_R(u_r),
+  P0_(P0),
+  P_pri(P0),
   P_post(P0),
   n(P0.rows()),
   I(Eigen::MatrixXd::Identity(n, n)),
@@ -21,7 +23,27 @@ ExtendedKalmanFilter::ExtendedKalmanFilter(
 {
 }
 
-void ExtendedKalmanFilter::setState(const Eigen::VectorXd & x0) { x_post = x0; }
+void ExtendedKalmanFilter::setState(const Eigen::VectorXd & x0)
+{
+  x_pri = x0;
+  x_post = x0;
+  P_pri = P_post;
+}
+
+void ExtendedKalmanFilter::reset(const Eigen::VectorXd & x0)
+{
+  setState(x0);
+  P_pri = P0_;
+  P_post = P0_;
+}
+
+void ExtendedKalmanFilter::inflateCovariance(const Eigen::VectorXd & variance)
+{
+  // Adding a nonnegative diagonal preserves positive semidefiniteness and
+  // retains the correlations needed to estimate velocity from measurements.
+  P_post.diagonal() += variance;
+  P_pri = P_post;
+}
 
 Eigen::MatrixXd ExtendedKalmanFilter::predict()
 {

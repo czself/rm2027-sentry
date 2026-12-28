@@ -67,7 +67,8 @@ def generate_launch_description():
         namespace='',
         output='screen',
         emulate_tty=True,
-        parameters=[serial_config],
+        # Shared timing calibration first; device-specific settings take precedence.
+        parameters=[node_params, serial_config],
     )
 
     return LaunchDescription([

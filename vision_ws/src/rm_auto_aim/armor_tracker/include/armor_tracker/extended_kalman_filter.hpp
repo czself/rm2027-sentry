@@ -22,8 +22,17 @@ public:
     const VecVecFunc & f, const VecVecFunc & h, const VecMatFunc & j_f, const VecMatFunc & j_h,
     const VoidMatFunc & u_q, const VecMatFunc & u_r, const Eigen::MatrixXd & P0);
 
-  // Set the initial state
+  // Replace the state without discarding covariance (e.g. radius clamping).
+  // Synchronize the prior too, so a same-frame update uses the replaced state.
   void setState(const Eigen::VectorXd & x0);
+
+  // Start a new target with the constructor's initial covariance.
+  void reset(const Eigen::VectorXd & x0);
+
+  // Add independent uncertainty after a discrete armor switch.
+  void inflateCovariance(const Eigen::VectorXd & variance);
+
+  const Eigen::MatrixXd & getCovariance() const { return P_post; }
 
   // Compute a predicted state
   Eigen::MatrixXd predict();
@@ -48,6 +57,9 @@ private:
   // Measurement noise covariance matrix
   VecMatFunc update_R;
   Eigen::MatrixXd R;
+
+  // Initial covariance, retained across target reinitialization
+  Eigen::MatrixXd P0_;
 
   // Priori error estimate covariance matrix
   Eigen::MatrixXd P_pri;

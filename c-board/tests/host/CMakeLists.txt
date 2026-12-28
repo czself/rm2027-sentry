@@ -483,6 +483,20 @@ target_compile_options(test_vision_link_state PRIVATE
 
 add_test(NAME vision_link_state COMMAND test_vision_link_state)
 
+add_executable(test_vision_link_freshness
+    vision_link_freshness_test.c
+    ../../components/devices/vision/vision_link.c
+)
+target_include_directories(test_vision_link_freshness PRIVATE
+    stubs/vision_link
+    ../../platform/stm32f4/usart
+)
+target_link_libraries(test_vision_link_freshness PRIVATE
+    rm_vision_link_state_host rm_vision_protocol_host rm_device_health_host m)
+target_compile_features(test_vision_link_freshness PRIVATE c_std_11)
+target_compile_options(test_vision_link_freshness PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME vision_link_freshness COMMAND test_vision_link_freshness)
+
 add_executable(test_vision_align
     vision_align_test.c
 )
@@ -579,11 +593,51 @@ add_executable(test_sentinel_fire_auth
     ../../applications/robot/deliver/deliver_trigger.c
 )
 target_include_directories(test_sentinel_fire_auth PRIVATE
+    stubs/referee
+    ../../applications/robot/config
     ../../applications/robot/config/profiles
     ../../applications/robot/deliver
     ../../applications/robot/gimbal
 )
 target_compile_features(test_sentinel_fire_auth PRIVATE c_std_11)
+target_compile_definitions(test_sentinel_fire_auth PRIVATE
+    ROBOT_PROFILE_INFANTRY=0 ROBOT_PROFILE_SENTINEL=1)
 target_compile_options(test_sentinel_fire_auth PRIVATE -Wall -Wextra -Wpedantic -Werror)
 target_link_libraries(test_sentinel_fire_auth PRIVATE m)
 add_test(NAME sentinel_fire_auth COMMAND test_sentinel_fire_auth)
+
+add_executable(test_sentinel_gimbal_config sentinel_gimbal_config_test.c)
+target_include_directories(test_sentinel_gimbal_config PRIVATE
+    stubs/referee
+    ../../applications/robot/config ../../applications/robot/gimbal)
+target_compile_definitions(test_sentinel_gimbal_config PRIVATE
+    ROBOT_PROFILE_INFANTRY=0 ROBOT_PROFILE_SENTINEL=1)
+target_link_libraries(test_sentinel_gimbal_config PRIVATE rm_pid_host m)
+target_compile_features(test_sentinel_gimbal_config PRIVATE c_std_11)
+target_compile_options(test_sentinel_gimbal_config PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME sentinel_gimbal_config COMMAND test_sentinel_gimbal_config)
+
+foreach(referee_enabled IN ITEMS 0 1)
+    set(referee_test test_referee_freshness_${referee_enabled})
+    add_executable(${referee_test}
+        referee_freshness_test.c
+        ../../applications/robot/referee/referee.c
+        ../../applications/robot/config/profiles/sentinel_referee.c
+        ../../components/devices/referee/rm_referee.c
+        ../../components/devices/referee/crc_ref.c)
+    target_include_directories(${referee_test} PRIVATE
+        stubs/referee
+        ../../applications/robot/config
+        ../../applications/robot/config/profiles
+        ../../applications/robot/referee
+        ../../components/devices/referee
+        ../../components/common
+        ../../platform/boards/rm_f407/include
+        ../../platform/stm32f4/usart)
+    target_compile_definitions(${referee_test} PRIVATE
+        ROBOT_PROFILE_INFANTRY=0 ROBOT_PROFILE_SENTINEL=1 REFEREE_ENABLE=${referee_enabled})
+    target_compile_features(${referee_test} PRIVATE c_std_11)
+    target_compile_options(${referee_test} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(${referee_test} PRIVATE rm_device_health_host m)
+    add_test(NAME referee_freshness_${referee_enabled} COMMAND ${referee_test})
+endforeach()

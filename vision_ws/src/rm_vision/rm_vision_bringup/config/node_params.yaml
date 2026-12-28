@@ -8,11 +8,10 @@
     gain: 15.0
     auto_exposure: 0
     frame_rate: 120.0
-/serial_driver:
+/rm_serial_driver:
   ros__parameters:
     timestamp_offset: 0.006
-    # 实际生效的是 rm_serial_driver/config/serial_driver.yaml（bringup 会覆盖），
-    # 这里保持同步以免单独起节点时参数不一致。
+    # bringup 先加载本文件，再以 serial_driver.yaml 覆盖设备参数。
     device_name: /dev/ttyUSB0
     baud_rate: 921600
     flow_control: none

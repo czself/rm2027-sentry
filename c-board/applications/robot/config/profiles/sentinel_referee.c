@@ -8,6 +8,8 @@
 #include <string.h>
 
 #include "referee.h"
+#include "robot_config.h"
+#include <math.h>
 
 /*============================================================================
  * 实现
@@ -23,12 +25,14 @@ bool SentinelReferee_GetCombatSnapshot(RefereeCombatSnapshot *out,
     memset(out, 0, sizeof(*out));
 
     const MinimalRefereeData_t *ref = MinimalReferee_GetData();
-    if (ref == NULL || ref->online == 0U) {
+    const MinimalRefereeFreshness *freshness = MinimalReferee_GetFreshness();
+    if (ref == NULL || ref->online == 0U || freshness->rx_received == 0U ||
+        (uint32_t)(now_ms - freshness->last_rx_ms) > SENTINEL_REFEREE_STALE_MS) {
         return false;
     }
 
     out->online      = true;
-    out->timestamp_ms = now_ms;
+    out->timestamp_ms = freshness->last_rx_ms;
     out->robot_id    = ref->robot_id;
 
     /*
@@ -39,7 +43,12 @@ bool SentinelReferee_GetCombatSnapshot(RefereeCombatSnapshot *out,
      */
     out->rival_color = (ref->robot_color == 0U) ? 1U : 0U;
 
-    out->pellet_speed_mps     = ref->deliver_initial_speed;
+    out->pellet_speed_timestamp_ms = freshness->last_shoot_ms;
+    out->pellet_speed_valid = freshness->shoot_received != 0U &&
+        (uint32_t)(now_ms - freshness->last_shoot_ms) <= SENTINEL_REFEREE_STALE_MS &&
+        isfinite(ref->deliver_initial_speed) && ref->deliver_initial_speed >= 5.0f &&
+        ref->deliver_initial_speed <= 100.0f;
+    out->pellet_speed_mps = out->pellet_speed_valid ? ref->deliver_initial_speed : 0.0f;
     out->heat_limit           = (float)ref->delivery_heat_limit;
     out->heat_current         = (float)ref->delivery_heat;
     out->pellet_remaining = ref->allowance_17mm;

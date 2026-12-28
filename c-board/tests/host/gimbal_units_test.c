@@ -32,8 +32,8 @@ static float BallisticFromInputs(const float values[7])
 
 static GimbalBallisticSolution BallisticSolveFromInputs(const float values[7])
 {
-    return Gimbal_BallisticSolve(values[0], values[1], values[2], values[3],
-                                 values[4], values[5], values[6]);
+    return Gimbal_BallisticSolve(values[0], values[1], values[2], values[3], 0.0f,
+                                 values[4], values[5], values[6], 0.0f);
 }
 
 /* Independent low-arc vacuum solution in world coordinates, using doubles. */
@@ -149,17 +149,17 @@ static void CheckBallisticFlightTime(void)
     const double vacuum_launch = 0.5 * asin(gravity * 3.0 / 225.0);
     const double vacuum_time = 3.0 / (15.0 * cos(vacuum_launch));
     const GimbalBallisticSolution vacuum = Gimbal_BallisticSolve(
-        3, 0, 0, 0, 15, 0, 15);
+        3, 0, 0, 0, 0.0f, 15, 0, 15, 0.0f);
     const GimbalBallisticSolution drag = Gimbal_BallisticSolve(
-        3, 0, 0, 0, 15, 0.025f, 15);
+        3, 0, 0, 0, 0.0f, 15, 0.025f, 15, 0.0f);
     const GimbalBallisticSolution faster = Gimbal_BallisticSolve(
-        3, 0, 0, 0, 25, 0.025f, 15);
+        3, 0, 0, 0, 0.0f, 25, 0.025f, 15, 0.0f);
     const GimbalBallisticSolution clamped = Gimbal_BallisticSolve(
-        3, 0, 0, 0, 15, 0.025f, 2);
+        3, 0, 0, 0, 0.0f, 15, 0.025f, 2, 0.0f);
     const GimbalBallisticSolution tilted = Gimbal_BallisticSolve(
-        2.68f, 0, 0, 6.24f, 15, 0, 15);
+        2.68f, 0, 0, 6.24f, 0.0f, 15, 0, 15, 0.0f);
     const GimbalBallisticSolution tiny_drag = Gimbal_BallisticSolve(
-        0.0501f, 0, 0.01f, 0, 15, 1.01e-6f, 15);
+        0.0501f, 0, 0.01f, 0, 0.0f, 15, 1.01e-6f, 15, 0.0f);
     const double drag_launch = -(double)drag.comp_deg * rad_per_deg;
     const double drag_time = expm1(0.025 * 3.0) /
                              (0.025 * 15.0 * cos(drag_launch));
@@ -215,8 +215,113 @@ static void CheckBallisticFlightTime(void)
            (double)faster.flight_time_s);
 }
 
+/* Independent expanded double-precision SO(3) matrix, not the production's
+ * sequential axis rotations. */
+static void RotateOracle(const double v[3], double yaw, double pitch, double roll,
+                          double out[3])
+{
+    const double d2r = acos(-1.0) / 180.0;
+    const double cy = cos(yaw*d2r), sy = sin(yaw*d2r);
+    const double cp = cos(pitch*d2r), sp = sin(pitch*d2r);
+    const double cr = cos(roll*d2r), sr = sin(roll*d2r);
+    const double r[3][3] = {
+        {cy*cp, cy*sp*sr-sy*cr, cy*sp*cr+sy*sr},
+        {sy*cp, sy*sp*sr+cy*cr, sy*sp*cr-cy*sr},
+        {-sp, cp*sr, cp*cr},
+    };
+    for (unsigned row = 0U; row < 3U; ++row) {
+        out[row] = 0.0;
+        for (unsigned col = 0U; col < 3U; ++col) { out[row] += r[row][col]*v[col]; }
+    }
+}
+
+static void CheckFullWorldRotation(void)
+{
+    const float x = 3.0f*cosf(20.0f*0.01745329251994329577f);
+    const float y = 3.0f*sinf(20.0f*0.01745329251994329577f);
+    const GimbalAimReference ref = Gimbal_TargetReferenceDeg(0, -13, 0, x, y, 0, 0.05f);
+    const double local[3] = {x, y, 0};
+    double world[3];
+    RotateOracle(local, 0, -13, 0, world);
+    const double expected_pitch = -atan2(world[2], hypot(world[0], world[1])) * 180.0/acos(-1.0);
+    const double error = ref.pitch_deg - expected_pitch;
+    CHECK(fabs(error) < 0.0001);
+    CHECK(fabs((-13.0 - expected_pitch) - (-0.796)) < 0.01);
+    printf("SO(3) pitch=-13 yaw_relative=20: old_error=%.3f new_error=%.3f deg\n",
+        -13.0-expected_pitch, fabs(error));
+
+    const float attitudes[][3] = {{0,-13,0}, {170,16.5f,9}, {1080,-13,-7}, {-179,5,20}};
+    const double vector[3] = {4, 0.8, -0.2};
+    for (unsigned i = 0U; i < sizeof(attitudes)/sizeof(attitudes[0]); ++i) {
+        const float *a = attitudes[i];
+        RotateOracle(vector, a[0], a[1], a[2], world);
+        const GimbalVector3 rotated = Gimbal_RotateGimbalToOdom(4, 0.8f, -0.2f, a[0], a[1], a[2]);
+        CHECK(fabs(rotated.x-world[0]) < 2e-6);
+        CHECK(fabs(rotated.y-world[1]) < 2e-6);
+        CHECK(fabs(rotated.z-world[2]) < 2e-6);
+        const GimbalAimReference aim = Gimbal_TargetReferenceDeg(a[0], a[1], a[2],
+            4, 0.8f, -0.2f, 0.05f);
+        const double yaw = atan2(world[1], world[0])*180.0/acos(-1.0);
+        CHECK(fabs(remainder(aim.yaw_deg-yaw, 360.0)) < 0.0001);
+        CHECK(fabs(aim.yaw_deg-a[0]) < 90.0);
+        CHECK(fabs(aim.pitch_deg + atan2(world[2], hypot(world[0],world[1]))*180.0/acos(-1.0)) < 0.0001);
+    }
+    CHECK(!Gimbal_FloatIsFinite(Gimbal_TargetReferenceDeg(0,0,0,0,0,1,0.05f).pitch_deg));
+    CHECK(!Gimbal_FloatIsFinite(Gimbal_TargetReferenceDeg(0,0,NAN,1,0,0,0.05f).yaw_deg));
+}
+
+static void CheckMuzzleGeometry(void)
+{
+    const float ranges[] = {1.5f, 3.0f, 6.0f};
+    const float pitches[] = {-13.0f, 0.0f, 16.5f};
+    const float drags[] = {0.0f, 0.025f};
+    const double length = (double)0.1948f;
+    const double speed = 19.8f;
+    const double d2r = acos(-1.0)/180.0;
+    for (unsigned i = 0U; i < sizeof(ranges)/sizeof(ranges[0]); ++i) {
+        const float x = ranges[i]*cosf(20.0f*(float)d2r);
+        const float y = ranges[i]*sinf(20.0f*(float)d2r);
+        const double local[3] = {x, y, 0.1f};
+        for (unsigned p = 0U; p < sizeof(pitches)/sizeof(pitches[0]); ++p) {
+            double world[3];
+            RotateOracle(local, 0, pitches[p], 7, world);
+            const double distance = hypot(world[0], world[1]);
+            const double height = world[2];
+            for (unsigned k = 0U; k < sizeof(drags)/sizeof(drags[0]); ++k) {
+                const GimbalBallisticSolution solution = Gimbal_BallisticSolve(
+                    x,y,0.1f,pitches[p],7,(float)speed,drags[k],15,(float)length);
+                const GimbalBallisticSolution pivot = Gimbal_BallisticSolve(
+                    x,y,0.1f,pitches[p],7,(float)speed,drags[k],15,0);
+                CHECK(solution.valid && !solution.clamped);
+                CHECK(pivot.valid && !pivot.clamped);
+                const double theta = atan2(height,distance) - solution.comp_deg*d2r;
+                const double exit_distance = distance-length*cos(theta);
+                const double expected_time = drags[k] == 0.0f
+                    ? exit_distance/(speed*cos(theta))
+                    : expm1(drags[k]*exit_distance)/(drags[k]*speed*cos(theta));
+                const double height_hit = length*sin(theta) + speed*sin(theta)*expected_time -
+                                          0.5*9.80665*expected_time*expected_time;
+                CHECK(fabs(solution.flight_time_s-expected_time) < 2e-6);
+                CHECK(fabs(height_hit-height) < 1e-4);
+                CHECK(solution.flight_time_s < pivot.flight_time_s);
+                CHECK(fabsf(solution.comp_deg) < fabsf(pivot.comp_deg));
+            }
+        }
+        const GimbalBallisticSolution on_axis = Gimbal_BallisticSolve(ranges[i],0,0,0,0,
+            (float)speed,0.025f,15,(float)length);
+        printf("muzzle L=0.1948 m, pivot range=%.1f m: ToF=%.6f s comp=%.6f deg\n",
+            (double)ranges[i], (double)on_axis.flight_time_s, (double)on_axis.comp_deg);
+    }
+    CHECK(!Gimbal_BallisticSolve(3,0,0,0,NAN,15,0,15,0.1948f).valid);
+    CHECK(!Gimbal_BallisticSolve(3,0,0,0,0,15,0,15,NAN).valid);
+    CHECK(!Gimbal_BallisticSolve(3,0,0,0,0,15,0,15,-0.1f).valid);
+    CHECK(!Gimbal_BallisticSolve(0.2f,0,0,0,0,15,0,15,0.1948f).valid);
+}
+
 int main(void)
 {
+    CheckFullWorldRotation();
+    CheckMuzzleGeometry();
     CheckBallisticInputs();
     CheckBallisticPhysics();
     CheckBallisticFlightTime();

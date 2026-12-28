@@ -28,6 +28,8 @@ typedef struct {
     uint8_t rival_color;          /* 0=红方为敌, 1=蓝方为敌 */
     uint16_t robot_id;
     float pellet_speed_mps;
+    bool pellet_speed_valid;
+    uint32_t pellet_speed_timestamp_ms; /* Last valid 0x0207, independent of RX. */
     float heat_limit;
     float heat_current;
     uint16_t pellet_remaining;

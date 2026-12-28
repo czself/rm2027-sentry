@@ -88,6 +88,7 @@ static uint8_t vision_owner_last = 0U;
  */
 static uint16_t vision_abs_ref_seq = 0U;
 static bool vision_abs_ref_valid = false;
+static bool vision_abs_solution_valid = false;
 static float vision_abs_yaw_ref_deg = 0.0f;
 static float vision_abs_pitch_ref_deg = 0.0f;
 static float vision_latency_comp_ms = (float)VISION_LATENCY_COMP_MS;
@@ -101,9 +102,9 @@ static float vision_abs_target_distance_m = 0.0f;
 static uint8_t vision_antispin_mode = VISION_ANTISPIN_MODE;
 static const GimbalAntiSpinConfig vision_antispin_config = {
     .spin_enter_rad_s = 1.5f, .spin_exit_rad_s = 1.0f,
-    .center_lock_rad_s = 2.5f, .max_predict_s = 0.35f,
+    .center_lock_rad_s = 2.5f, .max_predict_s = GIMBAL_ANTISPIN_MAX_PREDICT_S,
     .min_radius_m = 0.12f, .max_radius_m = 0.50f,
-    .fire_window_deg = 18.0f,
+    .fire_window_deg = 22.0f, /* Geometry further caps small armor at 14 deg. */
 };
 static GimbalAntiSpinState vision_antispin_state;
 static bool vision_abs_antispin_reconstructed = false;
@@ -536,12 +537,11 @@ static void UpdateYawBaseRateFeedforward(bool imu_available,
         yaw_base_rate_estimate_rad_s = raw_base_rate_rad_s;
         yaw_base_rate_initialized = 1U;
     } else {
-        yaw_base_rate_estimate_rad_s =
-            yaw_base_rate_estimate_rad_s * YAW_BASE_RATE_FF_LPF +
-            raw_base_rate_rad_s * (1.0f - YAW_BASE_RATE_FF_LPF);
+        yaw_base_rate_estimate_rad_s = Gimbal_BaseRateLowPassStep(
+            yaw_base_rate_estimate_rad_s, raw_base_rate_rad_s, YAW_BASE_RATE_FF_LPF);
     }
     /* Reserve the full PID budget before allocating feedforward headroom:
-     * sentinel 25000 + 5000 <= 30000; infantry retains 15000 + 10000. */
+     * sentinel 21000 + 9000 <= 30000; infantry retains 15000 + 10000. */
     yaw_current_ff = Gimbal_BaseRateCurrentFeedforward(
         yaw_base_rate_estimate_rad_s,
         YAW_BASE_RATE_CURRENT_FF_K,
@@ -926,7 +926,7 @@ static void RefreshSentinelReferee(uint32_t now_ms)
     sentinel_pellet_speed_mps = SENTINEL_FALLBACK_PELLET_SPEED_MPS;
     if (sentinel_referee_online) {
         sentinel_referee_color = combat.rival_color;
-        if (Gimbal_FloatIsFinite(combat.pellet_speed_mps) &&
+        if (combat.pellet_speed_valid && Gimbal_FloatIsFinite(combat.pellet_speed_mps) &&
             combat.pellet_speed_mps >= 5.0f && combat.pellet_speed_mps <= 100.0f) {
             sentinel_pellet_speed_mps = combat.pellet_speed_mps;
         }
@@ -1118,6 +1118,9 @@ void Gimbal_Update(Input_Data_t *input)
     {
         RmVisionTarget target = {0};
         bool target_ready;
+#if ROBOT_PROFILE_SENTINEL
+        GimbalAimReference requested_aim = {Gimbal_NaNF(), Gimbal_NaNF()};
+#endif
 
         /*
          * RmVisionLink_HasTarget() 已包含全部安全门：链路在线、自动跟随已开启、
@@ -1211,12 +1214,12 @@ void Gimbal_Update(Input_Data_t *input)
                     }
                 }
 
-                float raw_yaw_deg = Gimbal_TargetYawReferenceDeg(
-                    base_yaw_deg, target.x, target.y);
-                float pitch_delta_deg = Gimbal_TargetPitchReferenceDeg(
+                const GimbalAimReference raw_aim = Gimbal_TargetReferenceDeg(
+                    base_yaw_deg, base_pitch_deg, base_roll_deg,
                     target.x, target.y, target.z,
                     VISION_MIN_HORIZONTAL_DIST_M);
-                float raw_pitch_deg = base_pitch_deg + pitch_delta_deg;
+                float raw_yaw_deg = raw_aim.yaw_deg;
+                float raw_pitch_deg = raw_aim.pitch_deg;
                 if (new_identity) {
                     GimbalTargetLead_Reset(&lead_state);
                 }
@@ -1260,24 +1263,26 @@ void Gimbal_Update(Input_Data_t *input)
                         .enabled = ballistic_enabled, .speed_mps = ballistic_speed,
                         .drag_k = ballistic_drag_k, .max_comp_deg = VISION_BALLISTIC_MAX_COMP_DEG,
                         .mech_delay_s = (float)VISION_FIRE_MECH_DELAY_MS * 0.001f,
+                        .muzzle_forward_m = GIMBAL_MUZZLE_FORWARD_M,
                     };
                     solution = GimbalAntiSpin_SolveWithBallistics(&antispin_state,
                         &vision_antispin_config, &request, &ballistics, &antispin_result);
                 } else if (ballistic_enabled) {
                     solution = Gimbal_BallisticSolve(target.x, target.y, target.z,
-                        base_pitch_deg, ballistic_speed, ballistic_drag_k,
-                        VISION_BALLISTIC_MAX_COMP_DEG);
+                        base_pitch_deg, base_roll_deg, ballistic_speed, ballistic_drag_k,
+                        VISION_BALLISTIC_MAX_COMP_DEG, GIMBAL_MUZZLE_FORWARD_M);
                 }
                 flight_time_s = solution.flight_time_s;
                 if (antispin_result.ekf_reconstructed) {
                     /* All EKF center reconstructions include translation prediction;
                      * spinning targets also include rotor phase at impact.
                      * Never add optical angular lead to this prediction. */
-                    yaw_ref_deg = Gimbal_TargetYawReferenceDeg(base_yaw_deg,
-                        antispin_result.aim_x_m, antispin_result.aim_y_m);
-                    pitch_ref_deg = base_pitch_deg + Gimbal_TargetPitchReferenceDeg(
+                    const GimbalAimReference aim = Gimbal_TargetReferenceDeg(
+                        base_yaw_deg, base_pitch_deg, base_roll_deg,
                         antispin_result.aim_x_m, antispin_result.aim_y_m,
                         antispin_result.aim_z_m, VISION_MIN_HORIZONTAL_DIST_M);
+                    yaw_ref_deg = aim.yaw_deg;
+                    pitch_ref_deg = aim.pitch_deg;
                 }
                 /* Preserve the legacy optical path's compensation-before-lead
                  * order while solving gravity at the selected point in AS. */
@@ -1325,6 +1330,8 @@ void Gimbal_Update(Input_Data_t *input)
                         vision_abs_ref_seq = target.seq;
                         vision_abs_ref_ms = now_ms;
                         vision_abs_ref_valid = true;
+                        vision_abs_solution_valid = !ballistic_enabled ||
+                            (solution.valid && !solution.clamped);
                     }
                     RmCritical_Exit(ref_state);
                 }
@@ -1344,6 +1351,9 @@ void Gimbal_Update(Input_Data_t *input)
                     pitch_aim_deg += extrap_p;
                 }
                 RmCritical_Exit(lead_guard);
+#endif
+#if ROBOT_PROFILE_SENTINEL
+                requested_aim = (GimbalAimReference){yaw_aim_deg, pitch_aim_deg};
 #endif
                 float yaw_delta_deg = yaw_aim_deg - yaw_hold_ref;
                 float pitch_delta_deg = pitch_aim_deg - pitch_hold_ref;
@@ -1438,7 +1448,6 @@ void Gimbal_Update(Input_Data_t *input)
              */
             SentinelFireAuthInput fa_input;
             ShootTuningSnapshot deliver_snap;
-            float yaw_err_deg, pitch_err_deg;
 
             memset(&fa_input, 0, sizeof(fa_input));
             fa_input.now_ms       = now_ms;
@@ -1447,8 +1456,11 @@ void Gimbal_Update(Input_Data_t *input)
                                         && DJIMotorIsOnline(motor_yaw)
                                         && DJIMotorIsOnline(motor_pitch);
             fa_input.safety_armed     = true;
-            fa_input.target_valid     = target_ready;
-            fa_input.target_fresh     = true;
+            fa_input.target_valid     = target_ready && vision_abs_ref_valid &&
+                                        vision_abs_ref_seq == target.seq &&
+                                        vision_abs_solution_valid;
+            fa_input.target_fresh     = RmVisionLink_TargetIsFresh(
+                now_ms, SENTINEL_FA_TARGET_STALE_MS);
             fa_input.target_deliver_advice =
                 (target.flags & RM_VISION_TARGET_FLAG_DELIVER_ADVICE) != 0U &&
                 (!vision_abs_antispin_reconstructed || vision_antispin_fire_window_ok);
@@ -1457,15 +1469,20 @@ void Gimbal_Update(Input_Data_t *input)
                 && (sentinel_policy_state.last_reject_reason
                     & SENTINEL_REJECT_SWITCH_LOCK) == 0U;
 
-            /* 跟随误差：参考 vs IMU 朝向 */
-            yaw_err_deg   = (float)(yaw_hold_ref - attitude.YawTotalAngle);
-            pitch_err_deg = (float)(pitch_hold_ref - attitude.Pitch);
-            const float yaw_limit_deg = SentinelFireAuth_AdaptiveErrorLimitDeg(
-                vision_abs_target_distance_m, 0.050f, 0.55f, SENTINEL_FA_GIMBAL_YAW_ERROR_DEG);
-            const float pitch_limit_deg = SentinelFireAuth_AdaptiveErrorLimitDeg(
-                vision_abs_target_distance_m, 0.045f, 0.55f, SENTINEL_FA_GIMBAL_PITCH_ERROR_DEG);
-            fa_input.gimbal_aligned = fabsf(yaw_err_deg) <= yaw_limit_deg &&
-                                      fabsf(pitch_err_deg) <= pitch_limit_deg;
+            /* 使用未软限位/限速的最终解；不可把贴限位或慢推进误判为对齐。 */
+            const float yaw_limit_deg = SentinelFireAuth_RangeErrorLimitDeg(
+                vision_abs_target_distance_m, 0.050f, SENTINEL_FA_ALIGNMENT_FLOOR_DEG,
+                SENTINEL_FA_GIMBAL_YAW_ERROR_DEG,
+                SENTINEL_FA_TIGHTEN_START_M, SENTINEL_FA_TIGHTEN_END_M);
+            const float pitch_limit_deg = SentinelFireAuth_RangeErrorLimitDeg(
+                vision_abs_target_distance_m, 0.045f, SENTINEL_FA_ALIGNMENT_FLOOR_DEG,
+                SENTINEL_FA_GIMBAL_PITCH_ERROR_DEG,
+                SENTINEL_FA_TIGHTEN_START_M, SENTINEL_FA_TIGHTEN_END_M);
+            fa_input.gimbal_aligned = Gimbal_ReferenceAligned(
+                requested_aim, fa_input.target_valid,
+                attitude.YawTotalAngle, attitude.Pitch,
+                GIMBAL_PITCH_MIN_DEG, GIMBAL_PITCH_MAX_DEG,
+                yaw_limit_deg, pitch_limit_deg);
 
             {
                 RefereeCombatSnapshot combat;

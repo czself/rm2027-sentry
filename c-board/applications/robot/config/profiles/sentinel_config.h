@@ -71,6 +71,7 @@
 /* [标定] 60 mm 摩擦轮 @ 7000 rpm（轮缘 21.99 m/s），CAD 枪口距 Pitch 轴
  * 194.8 mm（约 195 mm）；无有效裁判弹速时暂用 3 m 等效 19.8 m/s，待实弹复验。 */
 #define SENTINEL_FALLBACK_PELLET_SPEED_MPS 19.8f
+#define GIMBAL_MUZZLE_FORWARD_M 0.1948f
 
 /* 实弹试射默认开启，无需在线命令；BC 0 可关闭，BC 1 [speed [drag_k]] 可调整。
  * 不指定在线弹速时优先使用有效裁判弹速，否则使用上述回退值。 */
@@ -89,6 +90,7 @@
 
 /* [保护] 裁判数据过期时间 (ms)，超过则颜色/投送体初速/热量全部回退安全值 */
 #define SENTINEL_REFEREE_STALE_MS 500U
+#define REFEREE_RX_STALE_MS SENTINEL_REFEREE_STALE_MS
 
 /* [保护] 裁判热量安全阈值（比例），达到上限 95% 后禁止自动投送体输出 */
 #define SENTINEL_HEAT_STOP_RATIO 0.95f
@@ -100,6 +102,10 @@
 /* [输出授权] 云台跟随误差阈值 (°)，低于此值认为已跟随 */
 #define SENTINEL_FA_GIMBAL_YAW_ERROR_DEG   2.0f
 #define SENTINEL_FA_GIMBAL_PITCH_ERROR_DEG 2.0f
+/* Preserve the near-range window; smoothly tighten to 0.35 deg at 6.5 m. */
+#define SENTINEL_FA_ALIGNMENT_FLOOR_DEG   0.35f
+#define SENTINEL_FA_TIGHTEN_START_M       5.0f
+#define SENTINEL_FA_TIGHTEN_END_M         6.5f
 
 /* [输出授权] 目标过期时间 (ms)，超过则认为目标已丢失 */
 #define SENTINEL_FA_TARGET_STALE_MS 200U
@@ -107,20 +113,21 @@
 /*============================================================================
  * Sentry 云台参数覆盖
  *
- * 基于 2026-12-01 实车 -10°~+10° 往返静态扫描标定：
- *   - 水平位 (0°) 中心平衡力矩约 -4250（重力前馈 K_g = -4300）
- *   - 角度相关弹性刚度（线束/弹簧）斜率约 +300~350 / deg（取保守值 K_s = +300）
- *   - 上限 9000（PITCH_SPEED_MAX_OUT 15000 + 9000 = 24000 <= 30000 安全限幅）
+ * 2026-12-27 双向 AXIS P 台架：+1.83° 从上方接近时保持力矩 -2975，
+ * 从下方接近时 -7199，中点 -5087；扣除弹性项 +260/deg 后取 K_g=-5600。
+ * 库仑摩擦带约 ±2100；PF -5600 已在线验证平顺、无上电冲击。
+ * [-13°,16.5°] 前馈约 [-8836,-1080]，不触及 9000 前馈限幅。
+ * PID 15000 + 前馈限幅 9000 = 24000 <= 30000；积分保持 12000，
+ * 为摩擦及线缆扰动保留余量。
  * 上电后仍可用 USART6 命令 PF <k_g> [horizontal_deg [k_s]] 在线微调。
  *============================================================================*/
 
-/* 2026-12-15 拆掉雷达后无雷达实测扫描标定（-10°~+15° 残余积分 < 530）：
- *   - 0° 重力力矩由 -4300 降至 -2700，弹性刚度斜率约 +260 / deg
- *   - 拆雷达后 Pitch 惯量减小，同步下调 Pitch PID 至无抖动甜点 */
-#define PITCH_GRAVITY_FF_K             (-2700.0f)
+#define PITCH_GRAVITY_FF_K             (-5600.0f)
 #define PITCH_SPRING_FF_K              (260.0f)
 #define PITCH_GRAVITY_FF_MAX           9000.0f
 #define PITCH_GRAVITY_HORIZONTAL_DEG   0.0f
+#define PITCH_SPEED_MAX_OUT            15000.0f
+#define PITCH_SPEED_I_MAX              12000.0f
 
 #define PITCH_ANGLE_KP                 60.0f
 #define PITCH_ANGLE_KI                 0.0f
@@ -139,8 +146,15 @@
 #define YAW_SPEED_KI                   15.0f
 #define YAW_SPEED_KD                   0.0f
 
-/* Yaw PID 25000 + 基座旋转前馈余量 5000 <= 30000；新上限待刷写后台架复验。 */
-#define YAW_SPEED_MAX_OUT              25000.0f
+/* 151-frame spin capture: mean (speed PID + FF)=-6277.465 at 5.663780 rad/s,
+ * giving 1108.353 command/(rad/s). Round to 1110; this is command, not Nm/A.
+ * 7.5 rad/s needs 8325, below 9000. Reserve the full PID + FF <= 30000. */
+#define YAW_BASE_RATE_CURRENT_FF_K      1110.0f
+#define YAW_BASE_RATE_CURRENT_FF_MAX    9000.0f
+#define YAW_SPEED_MAX_OUT              21000.0f
+/* Updated by the 20 ms control task: tau=-20/log(0.45)=25.05 ms.
+ * DC group delay=16.36 ms; alternating-sample noise gain=0.379. */
+#define YAW_BASE_RATE_FF_LPF            0.45f
 
 /* 2026-12-16 无雷达 PG -15.0 实测止于 -13.40°、电流 +11234：
  * 抬头软限位收紧至 -13.0°，留 0.40° 机械余量，避免顶限位堵转。 */

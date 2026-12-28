@@ -4,10 +4,14 @@ camera: hik
 # camera_optical_joint 已用 -pi/2,0,-pi/2 完成光学坐标转换，此处仅描述安装偏移。
 # SolidWorks yz云台总装.SLDASM：Pitch/枪管同轴原点 -> Hik MVL-HF0628M-6MPE 镜头中心。
 # 绿色垫高件由 3 mm 改为 28 mm，净升高 +25 mm，安装角度不变。
-# 保留原安装 roll/pitch，yaw 按 CAD 对称取 0；待 3 m 实弹 PT/YT 零位校准。
+# 2026-12-27 双距离实弹零位标定：1.94 m fs10 + 3.60 m fs9，Plate #5。
+# 合并 trim：PT_total=-1.35-0.68=-2.03 deg，YT_total=-2.02+0.07=-1.95 deg。
+# URDF R_new=Rz(YT_total) Ry(PT_total) R_old；保留 CAD xyz 与原安装 roll。
+# C-board PT=0、YT=0 为新零位基线（7000 RPM，19.8 m/s，K_g=-5600，Pitch sag=0）。
+# 下一步计划验证：5.0 m 与 23.5 m/s。
 gimbal2camera:
   xyz: "\"0.0840 0.0000 0.0948\""
-  rpy: "\"-0.049895 -0.022480 0.000000\""
+  rpy: "\"-0.049895 -0.057910183815 -0.034033920414\""
 
 detector_log_level: INFO
 tracker_log_level:  INFO

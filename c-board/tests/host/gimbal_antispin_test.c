@@ -35,9 +35,9 @@ static GimbalAntiSpinConfig DefaultConfig(void)
 {
     return (GimbalAntiSpinConfig){
         .spin_enter_rad_s = 1.5f, .spin_exit_rad_s = 1.0f,
-        .center_lock_rad_s = 6.0f, .max_predict_s = 0.35f,
+        .center_lock_rad_s = 6.0f, .max_predict_s = GIMBAL_ANTISPIN_MAX_PREDICT_S,
         .min_radius_m = 0.12f, .max_radius_m = 0.50f,
-        .fire_window_deg = 18.0f,
+        .fire_window_deg = 22.0f,
     };
 }
 
@@ -195,7 +195,11 @@ static WorldSolution SolveInWorld(Target w, const GimbalAntiSpinConfig *cfg)
     }
     out.aim = (Vec3){center.x - best_radius * cos(best_angle),
                      center.y - best_radius * sin(best_angle), best_height};
-    out.fire_window_ok = !out.center_locked || fabs(out.facing_deg) <= cfg->fire_window_deg;
+    const bool large = w.target_id == 1U || w.panels == 2U;
+    const double half_width = large ? 0.1125 : 0.0675;
+    const double window = fmin(cfg->fire_window_deg,
+        fmin(large ? 22.0 : 14.0, atan(half_width / best_radius) * 180.0 / acos(-1.0)));
+    out.fire_window_ok = !out.center_locked || fabs(out.facing_deg) <= window;
     return out;
 }
 
@@ -509,14 +513,14 @@ static void CheckCenterLockAndWindow(void)
     CHECK(out.center_locked && !out.fire_window_ok);
 
     /* Center lock uses the selected alternate plate's radius and height. */
-    t.yaw = -pi / 2.0f - 0.8f + 0.2f;
+    t.yaw = -pi / 2.0f - 0.8f + 0.15f;
     out = Solve(&state, &cfg, t);
     CheckPoint(out, 3.64f, 0.0f, 0.62f);
     CHECK(out.fire_window_ok);
 
     t.vx = 1.0f; t.vy = 2.0f; t.vz = 0.2f;
     const float los = atan2f(0.2f, 4.1f);
-    t.yaw = los - pi / 2.0f - 0.8f + 0.2f;
+    t.yaw = los - pi / 2.0f - 0.8f + 0.15f;
     out = Solve(&state, &cfg, t);
     CheckPoint(out, 4.1f - 0.36f * cosf(los), 0.2f - 0.36f * sinf(los), 0.64f);
     CHECK(out.fire_window_ok && out.center_locked);
@@ -530,13 +534,52 @@ static void CheckCenterLockAndWindow(void)
     CHECK(out.center_locked && out.fire_window_ok);
     CHECK(Near(out.best_plate_angle_deg, -0.2f * 180.0f / pi));
 
-    /* Inclusive high-spin and fire-window thresholds. */
+    /* Inclusive high-spin threshold and representable fire-window boundary.
+     * The unadjusted deg/rad round trip yields 14.00000095 deg, outside 14. */
     t.v_yaw = cfg.center_lock_rad_s; t.predict_s = 0.0f;
-    t.yaw = cfg.fire_window_deg * pi / 180.0f;
+    t.yaw = nextafterf(GimbalAntiSpin_FireHalfWindowDeg(t.target_id, t.panels, t.r1,
+                                           cfg.fire_window_deg) * pi / 180.0f, 0.0f);
     out = Solve(&state, &cfg, t);
     CHECK(out.center_locked && out.fire_window_ok);
     t.yaw += 0.001f;
     CHECK(!Solve(&state, &cfg, t).fire_window_ok);
+
+    /* Independent ray/plate intersection bound, both sizes and spin signs. */
+    const float radii[] = {0.12f, 0.30f, 0.50f};
+    for (unsigned kind = 0U; kind < 3U; ++kind) {
+        for (unsigned i = 0U; i < sizeof(radii) / sizeof(radii[0]); ++i) {
+            t = DefaultTarget(); t.predict_s = 0.0f; t.r1 = radii[i];
+            t.target_id = kind == 1U ? 1U : 3U;
+            t.panels = kind == 2U ? 2U : 4U;
+            t.v_yaw = kind == 1U ? -8.0f : 8.0f;
+            const float half_width = kind == 0U ? 0.0675f : 0.1125f;
+            const float expected = fminf(kind == 0U ? 14.0f : 22.0f,
+                atanf(half_width / t.r1) * 180.0f / pi);
+            const float window = GimbalAntiSpin_FireHalfWindowDeg(
+                t.target_id, t.panels, t.r1, cfg.fire_window_deg);
+            CHECK(Near(window, expected));
+            CHECK(t.r1 * tanf(window * pi / 180.0f) <= half_width + 1e-6f);
+            for (int sign = -1; sign <= 1; sign += 2) {
+                t.yaw = (float)sign * window * pi / 180.0f * 0.999f;
+                out = Solve(&state, &cfg, t);
+                CHECK(out.center_locked && out.fire_window_ok);
+                t.yaw = (float)sign * window * pi / 180.0f * 1.001f;
+                CHECK(!Solve(&state, &cfg, t).fire_window_ok);
+            }
+        }
+    }
+    t = DefaultTarget(); t.predict_s = 0; t.v_yaw = 8;
+    t.r1 = 0.12f; t.r2 = 0.50f;
+    t.yaw = -pi / 2 + 8 * pi / 180;
+    CHECK(!Solve(&state, &cfg, t).fire_window_ok); /* Selected r2, not r1. */
+    t.r1 = 0.30f; t.yaw = 18 * pi / 180;
+    CHECK(!Solve(&state, &cfg, t).fire_window_ok); /* Former 18-degree window. */
+    t.target_id = 1U;
+    CHECK(Solve(&state, &cfg, t).fire_window_ok); /* 225 mm hero armor. */
+    CHECK(GimbalAntiSpin_FireHalfWindowDeg(3, 4, 0.3f, 5.0f) == 5.0f);
+    CHECK(GimbalAntiSpin_FireHalfWindowDeg(3, 4, NAN, 22) == 0);
+    CHECK(GimbalAntiSpin_FireHalfWindowDeg(3, 4, 0, 22) == 0);
+    CHECK(GimbalAntiSpin_FireHalfWindowDeg(3, 4, 0.3f, NAN) == 0);
 }
 
 static void CheckHysteresisAndIdentity(void)
@@ -579,7 +622,7 @@ static void CheckClampsAndFallbacks(void)
     t.predict_s = -1.0f;
     CheckPoint(Solve(&state, &cfg, t), 3.74f, 0.0f, 0.5f);
     t.predict_s = 5.0f;
-    CheckPoint(Solve(&state, &cfg, t), 4.09f, 0.0f, 0.5f);
+    CheckPoint(Solve(&state, &cfg, t), 3.74f + cfg.max_predict_s, 0.0f, 0.5f);
     t.r1 = cfg.min_radius_m;
     CHECK(Solve(&state, &cfg, t).ekf_reconstructed);
     t.r1 = cfg.max_radius_m;
@@ -715,14 +758,13 @@ static void CheckSlowPhaseAndRates(void)
     CheckAngularRates(out, (Vec3){t.x - t.r1, t.y, t.z},
                       (Vec3){t.vx, t.vy, t.vz}, 0.03);
     /* The same translating trajectory under combined RPY tilt. */
-    const Rotation rotation = WorldRotation(30.0, 20.0, 10.0);
     const Target tilted = GimbalTargetFromWorld(t, 30.0, 20.0f, 10.0f);
     GimbalAntiSpin_Reset(&state);
     out = Solve(&state, &cfg, tilted);
     CheckAngularRates(out,
-        WorldToGimbal(rotation, (Vec3){t.x - t.r1 + t.vx * 0.005,
-                                       t.y + t.vy * 0.005, t.z + t.vz * 0.005}),
-        WorldToGimbal(rotation, (Vec3){t.vx, t.vy, t.vz}), 0.02);
+        (Vec3){t.x - t.r1 + t.vx * 0.005,
+               t.y + t.vy * 0.005, t.z + t.vz * 0.005},
+        (Vec3){t.vx, t.vy, t.vz}, 0.02);
     /* Rotor plate chasing, including sign of the optical yaw rate. */
     t = DefaultTarget(); t.predict_s = 0.0f; t.v_yaw = 4.0f;
     out = Solve(&state, &cfg, t);
@@ -788,7 +830,7 @@ static void CheckCoupledBallistics(void)
     float expected_x=r.x+r.vx*(r.lead_s+solution.flight_time_s+b.mech_delay_s)-r.r1;
     CHECK(fabsf(result.aim_x_m-expected_x) < 0.005f);
     GimbalBallisticSolution final = Gimbal_BallisticSolve(result.aim_x_m,result.aim_y_m,
-        result.aim_z_m,r.pitch_deg,b.speed_mps,b.drag_k,b.max_comp_deg);
+        result.aim_z_m,r.pitch_deg, 0.0f,b.speed_mps,b.drag_k,b.max_comp_deg, 0.0f);
     CHECK(solution.comp_deg == final.comp_deg && solution.flight_time_s == final.flight_time_s);
     float mechanical_x=result.aim_x_m;
     b.mech_delay_s=0.0f; GimbalAntiSpin_Reset(&coupled);
@@ -796,8 +838,39 @@ static void CheckCoupledBallistics(void)
     CHECK(mechanical_x-result.aim_x_m > 0.065f);
 }
 
+static void CheckLongRangePrediction(void)
+{
+    const GimbalAntiSpinConfig cfg = DefaultConfig();
+    CHECK(cfg.max_predict_s == 0.70f);
+    GimbalAntiSpinState state;
+    GimbalAntiSpin_Reset(&state);
+    Target t = DefaultTarget();
+    t.x = 6.0f; t.vx = 1.0f; t.vy = 0.4f; t.vz = 0.1f;
+    t.predict_s = 0.428f;
+    const GimbalAntiSpinResult out = Solve(&state, &cfg, t);
+    CheckPoint(out, t.x+t.vx*t.predict_s-t.r1, t.vy*t.predict_s, t.z+t.vz*t.predict_s);
+    CHECK(fabsf(out.aim_x_m-(t.x+t.vx*0.35f-t.r1)) > 0.07f);
+    /* End-to-end coupled solve also retains flight+loader+lead >350 ms. */
+    GimbalAntiSpinRequest r = {.mode=1U, .target_id=3U, .panels_num=4U,
+        .x=6.0f, .vy=0.4f, .r1=0.26f, .r2=0.26f, .lead_s=0.065f};
+    const GimbalAntiSpinBallistics b = {.enabled=true, .speed_mps=15.0f,
+        .drag_k=0.025f, .max_comp_deg=15.0f, .mech_delay_s=0.035f,
+        .muzzle_forward_m=0.1948f};
+    GimbalAntiSpinResult predicted;
+    GimbalAntiSpin_Reset(&state);
+    const GimbalBallisticSolution solution = GimbalAntiSpin_SolveWithBallistics(
+        &state,&cfg,&r,&b,&predicted);
+    CHECK(solution.valid && !solution.clamped);
+    const float horizon = r.lead_s + solution.flight_time_s + b.mech_delay_s;
+    CHECK(horizon > 0.35f && horizon < cfg.max_predict_s);
+    CHECK(fabsf(predicted.aim_y_m - r.vy*horizon) < 0.001f);
+    printf("6.0 m / 428 ms prediction retained; coupled horizon=%.6f s (limit %.2f s)\n",
+        (double)horizon,(double)cfg.max_predict_s);
+}
+
 int main(void)
 {
+    CheckLongRangePrediction();
     CheckCoupledBallistics();
     CheckSlowPhaseAndRates();
     CheckStationaryAndTranslation();
