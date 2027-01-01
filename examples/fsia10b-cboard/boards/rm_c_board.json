@@ -1,0 +1,45 @@
+{
+  "build": {
+    "core": "stm32",
+    "cpu": "cortex-m4",
+    "extra_flags": "-DSTM32F407xx -DSTM32F4",
+    "f_cpu": "168000000L",
+    "mcu": "stm32f407igh6",
+    "product_line": "STM32F407xx",
+    "variant": "STM32F4xx/F407I(E-G)(H-T)_F417I(E-G)(H-T)"
+  },
+  "debug": {
+    "jlink_device": "STM32F407IG",
+    "openocd_extra_args": [
+      "-c",
+      "reset_config none"
+    ],
+    "openocd_target": "stm32f4x",
+    "svd_path": "STM32F40x.svd"
+  },
+  "frameworks": [
+    "arduino",
+    "cmsis",
+    "stm32cube",
+    "libopencm3"
+  ],
+  "name": "RoboMaster Development Board Type C (STM32F407IGH6)",
+  "upload": {
+    "maximum_ram_size": 131072,
+    "maximum_size": 1048576,
+    "protocol": "cmsis-dap",
+    "protocols": [
+      "cmsis-dap",
+      "stlink",
+      "jlink",
+      "blackmagic",
+      "dfu",
+      "serial"
+    ],
+    "require_upload_port": false,
+    "use_1200bps_touch": false,
+    "wait_for_upload_port": false
+  },
+  "url": "https://www.robomaster.com/zh-CN/products/components/general/development-board-type-c",
+  "vendor": "DJI"
+}

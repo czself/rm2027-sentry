@@ -1,0 +1,4 @@
+.pio/
+.vscode/
+!records/sticks.csv
+!records/switches.csv
