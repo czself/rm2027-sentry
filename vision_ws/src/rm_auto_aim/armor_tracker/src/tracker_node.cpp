@@ -117,6 +117,7 @@ ArmorTrackerNode::ArmorTrackerNode(const rclcpp::NodeOptions & options)
   // P - error estimate covariance matrix
   Eigen::DiagonalMatrix<double, 9> p0;
   p0.setIdentity();
+  p0.diagonal()(8) = declare_parameter("ekf.initial_radius_variance", 1.0);
   tracker_->ekf = ExtendedKalmanFilter{f, h, j_f, j_h, u_q, u_r, p0};
 
   // Reset tracker service
@@ -245,11 +246,7 @@ void ArmorTrackerNode::armorsCallback(const auto_aim_interfaces::msg::Armors::Sh
     // A moving gimbal_link or a stale observed armor position cannot do this.
     const bool allow_temp_lost_publish =
       !aim_at_armor_center_ && target_frame_ != "gimbal_link";
-    if (tracker_->tracker_state == Tracker::DETECTING) {
-      target_msg.tracking = false;
-    } else if (
-      tracker_->tracker_state == Tracker::TRACKING ||
-      (tracker_->tracker_state == Tracker::TEMP_LOST && allow_temp_lost_publish)) {
+    if (tracker_->hasValidEstimate(allow_temp_lost_publish)) {
       target_msg.tracking = true;
       // Prediction remains aimable during TEMP_LOST, but only a current
       // matched observation (including an armor switch) may advise firing.

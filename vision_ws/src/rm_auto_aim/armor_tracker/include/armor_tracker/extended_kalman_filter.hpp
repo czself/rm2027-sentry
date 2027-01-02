@@ -22,9 +22,12 @@ public:
     const VecVecFunc & f, const VecVecFunc & h, const VecMatFunc & j_f, const VecMatFunc & j_h,
     const VoidMatFunc & u_q, const VecMatFunc & u_r, const Eigen::MatrixXd & P0);
 
-  // Replace the state without discarding covariance (e.g. radius clamping).
+  // Replace the state without discarding covariance.
   // Synchronize the prior too, so a same-frame update uses the replaced state.
   void setState(const Eigen::VectorXd & x0);
+
+  // Change coordinates on the posterior, propagating its uncertainty too.
+  void projectState(const Eigen::VectorXd & state, const Eigen::MatrixXd & jacobian);
 
   // Start a new target with the constructor's initial covariance.
   void reset(const Eigen::VectorXd & x0);

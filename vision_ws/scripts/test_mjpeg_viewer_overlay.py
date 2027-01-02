@@ -14,7 +14,7 @@ sys.dont_write_bytecode = True
 import cv2
 import numpy as np
 
-with mock.patch.dict(os.environ, VISION_PREVIEW_BULLET_SPEED='19.8'):
+with mock.patch.dict(os.environ, VISION_PREVIEW_BULLET_SPEED='21.1'):
     import mjpeg_viewer as viewer
 
 
@@ -25,7 +25,7 @@ OPTICAL_FROM_GIMBAL = np.array([[0., -1., 0.], [0., 0., -1.], [1., 0., 0.]])
 
 
 def target(**changes):
-    value = {"tracking": True, "position": (3.2, 0., 0.),
+    value = {"tracking": True, "current_match": True, "position": (3.2, 0., 0.),
              "velocity": (0., 0., 0.), "yaw": 0., "v_yaw": 0.,
              "radius_1": .2, "radius_2": .3, "dz": .1, "armors_num": 4}
     value.update(changes)
@@ -66,7 +66,7 @@ class OverlayMathTest(unittest.TestCase):
         for panels in (2, 3):
             with self.subTest(panels=panels):
                 aim, _, _, _, mode = viewer.predict_aim_point_odom(
-                    target(armors_num=panels, v_yaw=2., yaw=1.))
+                    target(armors_num=panels, v_yaw=1.9, yaw=1.))
                 self.assertAlmostEqual(math.hypot(aim[0] - 3.2, aim[1]), .2)
                 self.assertAlmostEqual(aim[2], 0.)
                 self.assertEqual(mode, "PLATE")
@@ -79,12 +79,26 @@ class OverlayMathTest(unittest.TestCase):
         # r_avg would produce x=2.95 and does not match the firmware.
 
     def test_spin_direction_and_center_threshold(self):
-        for rate in (2., -2.):
+        for rate in (1.9, -1.9):
             aim, _, _, _, mode = viewer.predict_aim_point_odom(target(v_yaw=rate))
             self.assertEqual(mode, "PLATE")
             self.assertLess(aim[1] * rate, 0.)  # p=center-r*(cos phase,sin phase).
-        for rate, expected in [(2.499, "PLATE"), (2.5, "CENTER"), (3.5, "CENTER")]:
+        for rate, expected in [(1.999, "PLATE"), (2., "CENTER"), (3.5, "CENTER")]:
             self.assertEqual(viewer.predict_aim_point_odom(target(v_yaw=rate))[-1], expected)
+
+    def test_center_hysteresis_boundaries_and_jitter_both_directions(self):
+        for direction in (1., -1.):
+            spinning = center_locked = False
+            for rate, expected in [(1.99, False), (2., True), (2.08, True),
+                                   (2.48, True), (1.8, True), (1.4, True),
+                                   (1.399, False), (1.8, False), (2., True), (.99, False)]:
+                spinning, center_locked = viewer._spin_state(
+                    direction * rate, spinning, center_locked)
+                self.assertEqual(center_locked, expected, (direction, rate))
+                mode = viewer.predict_aim_point_odom(target(
+                    v_yaw=direction * rate, spinning=spinning,
+                    center_locked=center_locked))[-1]
+                self.assertEqual(mode == 'CENTER', expected)
 
     def test_spin_exit_hysteresis(self):
         self.assertEqual(viewer.predict_aim_point_odom(target(v_yaw=1.2))[-1], "LOCK")
@@ -115,7 +129,7 @@ class OverlayMathTest(unittest.TestCase):
         fixtures = [
             (0., [3.44902635, .10876404, .21083097], .18300106),
             (.8, [3.46687102, .07837779, .21087065], .18394214),
-            (2., [3.41515303, .38828105, .31095454], .18285021),
+            (2., [3.43208949, .17611593, .21079567], .18221995),
             (3.5, [3.32239294, .16914734, .31055012], .17675801)]
         for rate, expected, expected_tof in fixtures:
             moving = target(position=(3.2, .1, .2), velocity=(2., .4, .05),
@@ -133,7 +147,7 @@ class OverlayMathTest(unittest.TestCase):
             viewer.solve_tof_drag(3., 0., 1., .025)
 
     def test_horizontal_hit_drop_and_pixel_displacement(self):
-        hit = viewer.compute_barrel_hit_point_odom(np.eye(3), np.zeros(3), 3.)
+        hit = viewer.compute_barrel_hit_point_odom(np.eye(3), np.zeros(3), 3., 19.8)
         self.assertAlmostEqual(hit[2], -.12143022305476323, places=10)
         uv_hit = viewer.project_point_to_image(OPTICAL_FROM_GIMBAL @ hit, K, D)
         uv_axis = viewer.project_point_to_image(np.array([0., 0., 3.]), K, D)
@@ -141,7 +155,7 @@ class OverlayMathTest(unittest.TestCase):
 
     def test_ballistic_elevation_hit_matches_aim_within_one_pixel(self):
         R = rotation(pitch=-math.radians(2.24))  # ROS +pitch is nose DOWN.
-        hit = viewer.compute_barrel_hit_point_odom(R, np.zeros(3), 3.)
+        hit = viewer.compute_barrel_hit_point_odom(R, np.zeros(3), 3., 19.8)
         aim = viewer.predict_aim_point_odom(target())[0]
         camera_from_odom = OPTICAL_FROM_GIMBAL @ R.T
         uv_hit = viewer.project_point_to_image(camera_from_odom @ hit, K, D)
@@ -151,7 +165,7 @@ class OverlayMathTest(unittest.TestCase):
     def test_gravity_is_world_down_under_roll_pitch_yaw(self):
         R = rotation(roll=.2, pitch=-.35, yaw=.5)
         origin = np.array([1., -2., .3])
-        hit = viewer.compute_barrel_hit_point_odom(R, origin, 3.)
+        hit = viewer.compute_barrel_hit_point_odom(R, origin, 3., 19.8)
         tof = viewer.solve_tof_drag(3., 19.8, math.cos(.35), .025)
         np.testing.assert_allclose(hit[:2] - origin[:2],
                                    [3 * math.cos(.5), 3 * math.sin(.5)], atol=1e-12)
@@ -183,6 +197,17 @@ class OverlayMathTest(unittest.TestCase):
         self.assertNotEqual(annotated, jpeg)
         self.assertEqual(cv2.imdecode(np.frombuffer(annotated, np.uint8), 1).shape, image.shape)
 
+    def test_no_model_markers_without_current_match(self):
+        for sample in (None, target(tracking=False), target(current_match=False)):
+            with self.subTest(sample=sample), mock.patch.object(
+                    viewer, 'compute_barrel_hit_point_odom') as hit:
+                image = np.zeros((1080, 1440, 3), dtype=np.uint8)
+                viewer.draw_aim_overlay(image, K, D, OPTICAL_FROM_GIMBAL, np.zeros(3),
+                                        np.eye(3), np.zeros(3), sample)
+                hit.assert_not_called()
+                self.assertTrue(image[:80].any())
+                self.assertFalse(image[80:].any())
+
     def test_unready_overlay_passes_original_without_decoding(self):
         jpeg = b'original-camera-jpeg'
         with mock.patch.object(cv2, 'imdecode') as decode:
@@ -203,7 +228,10 @@ class OverlayMathTest(unittest.TestCase):
                 decode.assert_not_called()
 
     def test_speed_environment_override_and_invalid_fallback(self):
-        for value, expected in [('22.3', 22.3), ('nan', 19.8), ('bad', 19.8), ('-1', 19.8)]:
+        self.assertEqual(viewer.BULLET_SPEED_MPS, 21.1)
+        with mock.patch.dict(viewer.os.environ, {}, clear=True):
+            self.assertEqual(viewer._bullet_speed_from_env(), 21.1)
+        for value, expected in [('22.3', 22.3), ('nan', 21.1), ('bad', 21.1), ('-1', 21.1)]:
             with mock.patch.dict(viewer.os.environ, VISION_PREVIEW_BULLET_SPEED=value):
                 self.assertEqual(viewer._bullet_speed_from_env(), expected)
 
@@ -215,7 +243,8 @@ class OverlayMathTest(unittest.TestCase):
         handler.send_header = mock.Mock()
         handler.end_headers = mock.Mock()
         handler.send_error = mock.Mock()
-        with mock.patch.object(viewer, 'latest_jpeg', b'annotated-jpeg'):
+        with mock.patch.object(viewer, 'latest_jpeg', b'annotated-jpeg'), \
+                mock.patch.object(viewer, 'latest_renderer', None):
             handler.do_GET()
         handler.send_response.assert_called_once_with(200)
         handler.send_header.assert_any_call('Content-Type', 'image/jpeg')
@@ -229,6 +258,18 @@ class OverlayMathTest(unittest.TestCase):
             stop.is_set.return_value = True
             handler.do_GET()
         handler.send_error.assert_not_called()  # Shutdown must not append a 404.
+
+    def test_preview_renders_once_on_demand_and_uses_newest_slot(self):
+        render = mock.Mock(return_value=b'annotated')
+        with mock.patch.multiple(viewer, latest_jpeg=b'raw', latest_seq=10,
+                                 latest_renderer=render, rendered_seq=-1, rendered_jpeg=None):
+            render.assert_not_called()
+            self.assertEqual(viewer.get_preview_frame(), (b'annotated', 10))
+            self.assertEqual(viewer.get_preview_frame(), (b'annotated', 10))
+            render.assert_called_once()
+            viewer.latest_seq = 13  # Intermediate frames were replaced, never queued.
+            viewer.get_preview_frame()
+            self.assertEqual(render.call_count, 2)
 
 
 class RosAdapterTest(unittest.TestCase):
@@ -277,6 +318,8 @@ class RosAdapterTest(unittest.TestCase):
             buffer.lookup_transform.side_effect = TransformException('TF not ready')
             node.cb(image)
             self.assertEqual(viewer.latest_jpeg, image.data)
+            buffer.lookup_transform.assert_not_called()  # No HTTP client, no work.
+            self.assertEqual(viewer.get_preview_frame()[0], image.data)
 
             def tf(target_frame, source_frame, stamp):
                 if target_frame == 'gimbal_odom' and stamp is header.stamp:
@@ -290,7 +333,7 @@ class RosAdapterTest(unittest.TestCase):
             buffer.lookup_transform.reset_mock(side_effect=True)
             buffer.lookup_transform.side_effect = tf
             node.cb(image)
-            self.assertNotEqual(viewer.latest_jpeg, image.data)
+            self.assertNotEqual(viewer.get_preview_frame()[0], image.data)
             self.assertEqual(buffer.lookup_transform.call_count, 3)
 
             msg = SimpleNamespace(
@@ -300,16 +343,35 @@ class RosAdapterTest(unittest.TestCase):
                 armors_num=4, radius_1=.2, radius_2=.3, dz=.1)
             node.target_cb(msg)
             self.assertTrue(node.target['spinning'])
-            msg.v_yaw = 1.2
+            self.assertTrue(node.target['center_locked'])
+            self.assertFalse(node.target['current_match'])
+            msg.fire_advice = True
+            msg.v_yaw = 1.4
             node.target_cb(msg)
+            self.assertTrue(node.target['current_match'])
             self.assertTrue(node.target['spinning'])  # Hysteresis while tracking.
+            self.assertTrue(node.target['center_locked'])
             node.target_received -= viewer.TARGET_STALE_S + .01
             node.target_cb(msg)
             self.assertFalse(node.target['spinning'])  # Reset after a lost stream.
+            self.assertFalse(node.target['center_locked'])
+            msg.v_yaw = 2.1
+            node.target_cb(msg)
+            self.assertTrue(node.target['center_locked'])
+            msg.id = '4'
+            msg.v_yaw = 1.8
+            node.target_cb(msg)
+            self.assertFalse(node.target['center_locked'])  # Reset on ID change.
+            msg.v_yaw = 2.1
+            node.target_cb(msg)
+            msg.tracking = False
+            node.target_cb(msg)
+            self.assertFalse(node.target['center_locked'])
             msg.header.frame_id = 'gimbal_link'
             node.target_cb(msg)
             with mock.patch.object(viewer, 'annotate_jpeg', return_value=image.data) as annotate:
                 node.cb(image)
+                viewer.get_preview_frame()
             self.assertIsNone(annotate.call_args.args[2])  # Never treat it as odom.
 
 

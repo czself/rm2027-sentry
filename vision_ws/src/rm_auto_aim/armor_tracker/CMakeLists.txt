@@ -45,10 +45,10 @@ if(BUILD_TESTING)
   )
   ament_lint_auto_find_test_dependencies()
 
-  # find_package(ament_cmake_gtest)
-  # set(TEST_NAME test_kalman_filter)
-  # ament_add_gtest(${TEST_NAME} test/${TEST_NAME}.cpp)
-  # target_link_libraries(${TEST_NAME} ${PROJECT_NAME})
+  add_executable(tracker_state_test test/tracker_state_test.cpp)
+  target_compile_options(tracker_state_test PRIVATE -Wextra)
+  target_link_libraries(tracker_state_test ${PROJECT_NAME})
+  add_test(NAME tracker_state_test COMMAND tracker_state_test)
 endif()
 
 #############

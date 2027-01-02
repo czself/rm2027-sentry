@@ -5,7 +5,7 @@
     # 会报 QoS 不兼容。改成 RELIABLE 后检测器(BEST_EFFORT)仍然兼容。
     use_sensor_data_qos: false
     exposure_time: 5000.0
-    gain: 15.0
+    gain: 16.0
     auto_exposure: 0
     frame_rate: 120.0
 /rm_serial_driver:
@@ -37,6 +37,12 @@
     armor.max_small_center_distance: 3.2
     armor.min_large_center_distance: 3.5
 
+    # Temporary unlit #4 sticker setup (also used for unlit #4 spinning target).
+    sticker_only_mode: true
+    sticker_target_number: "4"
+    sticker_digit_height_m: 0.0970
+    sticker_classifier_threshold: 0.70
+
     classifier_threshold: 0.65
     ignore_classes: ["negative"]
     allow_blank_armor: true
@@ -55,14 +61,15 @@
     ekf:
       sigma2_q_xyz: 0.05
       sigma2_q_yaw: 5.0
-      sigma2_q_r: 80.0
+      sigma2_q_r: 0.5
+      initial_radius_variance: 0.0025
 
       r_xyz_factor: 4e-4
       r_yaw: 5e-3
 
     tracker:
-      max_match_distance: 1.2
-      max_match_yaw_diff: 1.5
+      max_match_distance: 0.35
+      max_match_yaw_diff: 0.6
 
       tracking_thres: 1
       lost_time_thres: 0.08

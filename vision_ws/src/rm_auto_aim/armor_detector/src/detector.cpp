@@ -69,10 +69,18 @@ Detector::Detector(
   const int & bin_thres, const int & color, const LightParams & l, const ArmorParams & a)
 : binary_thres(bin_thres), detect_color(color), l(l), a(a)
 {
+  // Tiny 120 Hz ROIs and the digit MLP lose time to worker wakeups/contending
+  // with the other components. OpenCV's setting applies to this process.
+  cv::setNumThreads(1);
 }
 
 std::vector<Armor> Detector::detect(const cv::Mat & input)
 {
+  if (sticker_only_mode) {
+    return detectSticker(input);
+  }
+  sticker_search_roi_ = {};
+  sticker_roi_frames_ = 0;
   binary_img = preprocessImage(input);
   lights_ = findLights(input, binary_img);
   armors_ = matchLights(lights_);
@@ -365,14 +373,22 @@ void Detector::drawResults(cv::Mat & img)
 
   // Draw armors
   for (const auto & armor : armors_) {
-    cv::line(img, armor.left_light.top, armor.right_light.bottom, cv::Scalar(0, 255, 0), 2);
-    cv::line(img, armor.left_light.bottom, armor.right_light.top, cv::Scalar(0, 255, 0), 2);
+    if (sticker_only_mode) {
+      const std::vector<cv::Point> vertices = {armor.left_light.top, armor.right_light.top,
+        armor.right_light.bottom, armor.left_light.bottom};
+      cv::polylines(img, vertices, true, cv::Scalar(0, 255, 0), 2);
+    } else {
+      cv::line(img, armor.left_light.top, armor.right_light.bottom, cv::Scalar(0, 255, 0), 2);
+      cv::line(img, armor.left_light.bottom, armor.right_light.top, cv::Scalar(0, 255, 0), 2);
+    }
   }
 
   // Show numbers and confidence
   for (const auto & armor : armors_) {
     cv::putText(
-      img, armor.classfication_result, armor.left_light.top, cv::FONT_HERSHEY_SIMPLEX, 0.8,
+      img, armor.classfication_result,
+      armor.left_light.top - cv::Point2f(0, sticker_only_mode ? 6 : 0),
+      cv::FONT_HERSHEY_SIMPLEX, sticker_only_mode ? 0.5 : 0.8,
       cv::Scalar(0, 255, 255), 2);
   }
 }

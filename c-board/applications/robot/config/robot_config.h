@@ -330,6 +330,10 @@
 #ifndef VISION_ENABLE
 #define VISION_ENABLE                   1U      /* [核心-联锁] 视觉通信总开关 */
 #endif
+/* AF phase gating stays off for profiles without an explicit boot default. */
+#ifndef VISION_PHASE_FIRE_GATE_DEFAULT
+#define VISION_PHASE_FIRE_GATE_DEFAULT  0U
+#endif
 #define VISION_UART_PORT                1U      /* [固定] 当前使用 USART1 */
 #define VISION_BAUDRATE                 921600U /* [固定] 与上位机一致，8N1 */
 
@@ -578,6 +582,14 @@
 #define VISION_MAX_RATE_PITCH_DEG_S    300.0f  /* [核心-调试] Pitch 推进速率上限 */
 #endif
 
+/* Profile-specific camera aim calibration; infantry keeps zero trim. */
+#ifndef VISION_PITCH_TRIM_DEFAULT_DEG
+#define VISION_PITCH_TRIM_DEFAULT_DEG  0.0f
+#endif
+#ifndef VISION_YAW_TRIM_DEFAULT_DEG
+#define VISION_YAW_TRIM_DEFAULT_DEG    0.0f
+#endif
+
 /* [保护] 目标水平距离下限：低于该值方位角与仰角无定义，放弃该帧。 */
 #define VISION_MIN_HORIZONTAL_DIST_M   0.10f
 
@@ -744,7 +756,9 @@
  * 当前 -733.0383 rad/s = -7000 rpm；绝对值决定投送速度，负号只决定本车安装方向。
  * 左右轮共用同一逻辑目标，右轮由电机反向配置得到相反物理转向。
  */
+#ifndef FRICTION_TARGET_SPEED_RAD_S
 #define FRICTION_TARGET_SPEED_RAD_S      (-733.0383f)
+#endif
 /* [核心-启动手感] 每 ms 最大目标变化量；当前约 977 ms 从 0 升到 7000 rpm。 */
 #define FRICTION_SPEED_SLEW_RAD_S_PER_MS 0.75f
 
@@ -758,19 +772,25 @@
 
 /* [标定] M2006 P36；编码器在电机侧，八槽拨盘每发输出轴转过 45 deg。 */
 #define LOADER_GEAR_RATIO                 36.0f /* 电机转子/拨盘输出轴减速比 */
+#ifndef LOADER_OUTPUT_STEP_DEG
 #define LOADER_OUTPUT_STEP_DEG            45.0f /* 八槽拨盘每发的输出轴角度 */
+#endif
 #define LOADER_DIRECTION_SIGN             1.0f /* [标定] +1/-1 决定正向供料方向 */
 /* [派生] 每发电机侧角度：1 * 45 * 36 = 1620 deg，禁止直接写魔数。 */
 #define LOADER_ANGLE_STEP                 \
     (LOADER_DIRECTION_SIGN * LOADER_OUTPUT_STEP_DEG * LOADER_GEAR_RATIO)
 
 /* [核心-连投送频] 当前 5 发/s；这是调整连发快慢的首选参数。 */
+#ifndef LOADER_CONTINUOUS_DELIVERIES_PER_S
 #define LOADER_CONTINUOUS_DELIVERIES_PER_S      5.0f
+#endif
 /* [派生] 电机侧 8100 deg/s = 1350 rpm；输出轴 37.5 rpm = 5 发/s。 */
 #define LOADER_CONTINUOUS_SPEED_DEG_S      \
     (LOADER_ANGLE_STEP * LOADER_CONTINUOUS_DELIVERIES_PER_S)
 /* [核心-连发启动] 每 ms 最大目标变化 10 deg/s，约 810 ms 升到 5 发/s。 */
+#ifndef LOADER_CONTINUOUS_SLEW_PER_MS
 #define LOADER_CONTINUOUS_SLEW_PER_MS      10.0f
+#endif
 
 /* [核心-单发速度] 位置目标按 9000 deg/s 推进，理论 180 ms 完成 1620 deg；匹配速度限幅。 */
 #define LOADER_SINGLE_REF_SLEW_DEG_PER_MS  9.0f
@@ -792,7 +812,9 @@
 #define LOADER_JAM_SPEED_THRESHOLD_DEG_S   360.0f
 #define LOADER_JAM_OUTPUT_RATIO             0.80f
 #define LOADER_JAM_DETECT_MS                120U
+#ifndef LOADER_JAM_REVERSE_SPEED_DEG_S
 #define LOADER_JAM_REVERSE_SPEED_DEG_S      (-LOADER_CONTINUOUS_SPEED_DEG_S) /* [派生] */
+#endif
 #define LOADER_JAM_REVERSE_MS               120U
 #define LOADER_JAM_MAX_RETRIES              2U
 
@@ -809,18 +831,30 @@
 #error "LOADER_JAM_MAX_RETRIES must allow at least one recovery"
 #endif
 
-/* [PID-摩擦轮速度] 误差单位 rad/s，输出为 C620 电流命令；当前纯 P 已实机稳定。 */
+/* [PID-摩擦轮速度] 误差单位 rad/s，输出为 C620 电流命令；支持机型 profile 覆盖。 */
+#ifndef FRICTION_SPEED_KP
 #define FRICTION_SPEED_KP       47.74648f /* 等价 5 command/rpm */
+#endif
+#ifndef FRICTION_SPEED_KI
 #define FRICTION_SPEED_KI       0.0f     /* 当前关闭；只在确认稳定静差后小步增加 */
+#endif
+#ifndef FRICTION_SPEED_KD
 #define FRICTION_SPEED_KD       0.0f     /* 当前关闭，避免放大测速噪声 */
+#endif
+#ifndef FRICTION_SPEED_MAX_OUT
 #define FRICTION_SPEED_MAX_OUT  8000.0f  /* [保护] 约为 C620 合法命令范围的 49% */
+#endif
 
 /* [PID-供料速度] 电机侧 deg/s -> C610 电流命令；降低 PI 增益以缓和实测齿隙振荡，保留摩擦补偿。 */
 #define LOADER_SPEED_KP         2.2f      /* 等价 13.2 command/rpm */
 #define LOADER_SPEED_KI         8.0f      /* 按 dt 秒积分，Ti=Kp/Ki≈0.275 s；待实板复验 */
 #define LOADER_SPEED_KD         0.0f      /* 当前关闭 */
+#ifndef LOADER_SPEED_MAX_OUT
 #define LOADER_SPEED_MAX_OUT    4000.0f   /* [保护] C610 最大命令的 40% */
+#endif
+#ifndef LOADER_SPEED_I_MAX
 #define LOADER_SPEED_I_MAX      1200.0f   /* [保护] 速度积分上限，取总输出限幅的 30% */
+#endif
 
 /* [PID-供料位置外环] 电机侧 deg -> deg/s，只用于单发；一阶近似 tau≈83 ms，齿隙稳定性与完成时间待实板复验。 */
 #define LOADER_ANGLE_KP         12.0f

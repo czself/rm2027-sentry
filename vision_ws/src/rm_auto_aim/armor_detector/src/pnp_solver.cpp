@@ -1,6 +1,7 @@
 // Copyright 2022 Chen Jun
 
 #include "armor_detector/pnp_solver.hpp"
+#include "armor_detector/sticker_geometry.hpp"
 
 #include <opencv2/calib3d.hpp>
 #include <algorithm>
@@ -36,39 +37,131 @@ PnPSolver::PnPSolver(
   large_armor_points_.emplace_back(cv::Point3f(0, -large_half_y, -large_half_z));
 }
 
-bool PnPSolver::solvePnP(const Armor & armor, cv::Mat & rvec, cv::Mat & tvec)
+bool PnPSolver::solvePnP(
+  const Armor & armor, cv::Mat & rvec, cv::Mat & tvec, const cv::Matx33d * odom_to_camera)
 {
-  std::vector<cv::Point2f> image_armor_points;
-
-  // Fill in image points
-  image_armor_points.emplace_back(armor.left_light.bottom);
-  image_armor_points.emplace_back(armor.left_light.top);
-  image_armor_points.emplace_back(armor.right_light.top);
-  image_armor_points.emplace_back(armor.right_light.bottom);
+  // Dedicated sticker geometry; LED armor dimensions stay unchanged.
+  if (armor.sticker_digit_height_m > 0 && !armor.sticker_pose) {
+    return false;
+  }
+  if (armor.sticker_pose) {
+    return solveStickerPose(
+      armor, odom_to_camera ? *odom_to_camera : cv::Matx33d(0, -1, 0, 0, 0, -1, 1, 0, 0), rvec,
+      tvec);
+  }
 
   // Solve pnp
-  auto object_points = armor.type == ArmorType::SMALL ? small_armor_points_ : large_armor_points_;
+  const std::array<cv::Point2f, 4> image_armor_points = {
+    armor.left_light.bottom, armor.left_light.top, armor.right_light.top, armor.right_light.bottom};
+  const auto & object_points =
+    armor.type == ArmorType::SMALL ? small_armor_points_ : large_armor_points_;
   return cv::solvePnP(
     object_points, image_armor_points, camera_matrix_, dist_coeffs_, rvec, tvec, false,
     cv::SOLVEPNP_IPPE);
 }
 
-bool PnPSolver::optimizeYawInOdom(
-  const Armor & armor, const cv::Matx33d & odom_to_camera,
-  cv::Mat & rvec, const cv::Mat & tvec)
+bool PnPSolver::solveStickerPose(
+  const Armor & armor, const cv::Matx33d & odom_to_camera, cv::Mat & rvec, cv::Mat & tvec)
 {
+  if (!stickerQuadIsSane(armor) || !stickerLandmarksAreSane(armor)) return false;
+  std::vector<cv::Point2f> pixels(armor.sticker_points.begin(), armor.sticker_points.end()), points;
+  cv::undistortPoints(pixels, points, camera_matrix_, dist_coeffs_);
+  if (
+    !std::isfinite(armor.sticker_digit_height_m) || armor.sticker_digit_height_m <= 0 ||
+    !cv::checkRange(points) || !cv::checkRange(cv::Mat(odom_to_camera)) ||
+    cv::norm(odom_to_camera * odom_to_camera.t() - cv::Matx33d::eye()) > 1e-3 ||
+    std::abs(cv::determinant(odom_to_camera) - 1.0) > 1e-3) {
+    return false;
+  }
+  const auto model = stickerModelPoints(armor.sticker_digit_height_m);
+  const double fx = camera_matrix_.at<double>(0, 0), fy = camera_matrix_.at<double>(1, 1);
+  constexpr double pitch = 15.0 * CV_PI / 180.0;
+  const double sp = std::sin(pitch), cp = std::cos(pitch);
+  auto rotation = [&](double yaw) {
+    double c = std::cos(yaw), s = std::sin(yaw);
+    return odom_to_camera * cv::Matx33d(c * cp, -s, c * sp, s * cp, c, s * sp, -sp, 0, cp);
+  };
+  cv::Matx<double, 8, 3> A;
+  cv::Vec<double, 8> rhs;
+  for (int i = 0; i < 4; ++i) {
+    A(i * 2, 0) = 1;
+    A(i * 2, 1) = 0;
+    A(i * 2, 2) = -points[i].x;
+    A(i * 2 + 1, 0) = 0;
+    A(i * 2 + 1, 1) = 1;
+    A(i * 2 + 1, 2) = -points[i].y;
+  }
+  cv::Matx<double, 3, 8> inverse;
+  cv::invert(A, inverse, cv::DECOMP_SVD);
+  auto cost = [&](double yaw, cv::Vec3d * output) {
+    auto R = rotation(yaw);
+    std::array<cv::Vec3d, 4> rotated;
+    for (int i = 0; i < 4; ++i) {
+      auto q = R * model[i];
+      rotated[i] = q;
+      rhs[2 * i] = points[i].x * q[2] - q[0];
+      rhs[2 * i + 1] = points[i].y * q[2] - q[1];
+    }
+    cv::Vec3d t = inverse * rhs;
+    if (t[2] < .1 || t[2] > 20) return 1e9;
+    double sum = 0;
+    for (int i = 0; i < 4; ++i) {
+      auto q = rotated[i] + t;
+      double u = q[0] / q[2] - points[i].x, v = q[1] / q[2] - points[i].y;
+      sum += fx * fx * u * u + fy * fy * v * v;
+    }
+    if (output) {
+      *output = t;
+    }
+    return sum;
+  };
+  cv::Vec3d ray = odom_to_camera.t() * cv::Vec3d(points[0].x, points[0].y, 1);
+  double los = std::atan2(ray[1], ray[0]), best = los, value = 1e9;
+  constexpr double step = 5.0 * CV_PI / 180.;
+  for (int i = -16; i <= 16; ++i) {
+    double y = los + i * step, c = cost(y, nullptr);
+    if (c < value) {
+      value = c;
+      best = y;
+    }
+  }
+  double a = best - step, b = best + step;
+  for (int i = 0; i < 20; ++i) {
+    double u = a + (b - a) / 3, v = b - (b - a) / 3;
+    if (cost(u, nullptr) < cost(v, nullptr))
+      b = v;
+    else
+      a = u;
+  }
+  best = (a + b) * .5;
+  cv::Vec3d t;
+  double error = cost(best, &t);
+  if (!std::isfinite(error) || error > 25.0) return false;
+  cv::Rodrigues(cv::Mat(rotation(best)), rvec);
+  tvec = cv::Mat(t).clone();
+  return true;
+}
+
+bool PnPSolver::optimizeYawInOdom(
+  const Armor & armor, const cv::Matx33d & odom_to_camera, cv::Mat & rvec, cv::Mat & tvec)
+{
+  if (armor.sticker_pose) {
+    return solveStickerPose(armor, odom_to_camera, rvec, tvec);
+  }
   constexpr double pi = 3.14159265358979323846;
   constexpr double rad = pi / 180.0;
   const double infinity = std::numeric_limits<double>::infinity();
-  if ((armor.type != ArmorType::SMALL && armor.type != ArmorType::LARGE) ||
-    rvec.total() != 3 || tvec.total() != 3 || rvec.channels() != 1 || tvec.channels() != 1 ||
-    !cv::checkRange(rvec) || !cv::checkRange(tvec) || !cv::checkRange(camera_matrix_) ||
-    (!dist_coeffs_.empty() && !cv::checkRange(dist_coeffs_)))
-  {
+  if (
+    (armor.type != ArmorType::SMALL && armor.type != ArmorType::LARGE) || rvec.total() != 3 ||
+    tvec.total() != 3 || rvec.channels() != 1 || tvec.channels() != 1 || !cv::checkRange(rvec) ||
+    !cv::checkRange(tvec) || !cv::checkRange(camera_matrix_) ||
+    (!dist_coeffs_.empty() && !cv::checkRange(dist_coeffs_))) {
     return false;
   }
   for (double value : odom_to_camera.val) {
-    if (!std::isfinite(value)) {return false;}
+    if (!std::isfinite(value)) {
+      return false;
+    }
   }
   if (cv::norm(odom_to_camera * odom_to_camera.t() - cv::Matx33d::eye()) > 1e-3 ||
     std::abs(cv::determinant(odom_to_camera) - 1.0) > 1e-3)

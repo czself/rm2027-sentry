@@ -212,6 +212,67 @@ target_compile_options(test_deliver_config PRIVATE
 target_link_libraries(test_deliver_config PRIVATE m)
 add_test(NAME deliver_config COMMAND test_deliver_config)
 
+# Exercise the profile-specific branch as well as the default infantry config.
+add_executable(test_sentinel_deliver_config deliver_config_test.c)
+target_include_directories(test_sentinel_deliver_config PRIVATE
+    $<TARGET_PROPERTY:test_deliver_config,INCLUDE_DIRECTORIES>)
+target_compile_definitions(test_sentinel_deliver_config PRIVATE
+    ROBOT_PROFILE_INFANTRY=0 ROBOT_PROFILE_SENTINEL=1)
+target_compile_features(test_sentinel_deliver_config PRIVATE c_std_11)
+target_compile_options(test_sentinel_deliver_config PRIVATE
+    -Wall -Wextra -Wpedantic -Werror)
+target_link_libraries(test_sentinel_deliver_config PRIVATE m)
+add_test(NAME sentinel_deliver_config COMMAND test_sentinel_deliver_config)
+
+add_executable(test_deliver_init
+    deliver_init_test.c
+    ../../applications/robot/deliver/deliver.c
+    ../../applications/robot/deliver/deliver_trigger.c
+)
+target_include_directories(test_deliver_init PRIVATE
+    stubs/deliver
+    stubs/referee
+    stubs
+    ../../applications/robot/config
+    ../../applications/robot/deliver
+    ../../applications/robot/diagnostics
+    ../../applications/robot/gimbal
+    ../../applications/robot/include
+    ../../applications/robot/referee
+    ../../components/algorithms/pid
+    ../../components/devices/motor
+    ../../components/devices/motor/dji
+    ../../components/services/device_health
+    ../../platform/stm32f4/can
+    ../../platform/stm32f4/time
+)
+target_compile_definitions(test_deliver_init PRIVATE
+    ROBOT_PROFILE_INFANTRY=0 ROBOT_PROFILE_SENTINEL=1)
+target_compile_features(test_deliver_init PRIVATE c_std_11)
+# Exercise the real initializer without linking the unused runtime hardware paths.
+target_compile_options(test_deliver_init PRIVATE
+    -Wall -Wextra -Wpedantic -Werror -ffunction-sections -fdata-sections)
+target_link_options(test_deliver_init PRIVATE -Wl,--gc-sections)
+target_link_libraries(test_deliver_init PRIVATE m)
+add_test(NAME deliver_init COMMAND test_deliver_init)
+
+# Same production command path as the initializer test, now exercising runtime.
+add_executable(test_deliver_phase
+    deliver_phase_test.c
+    ../../applications/robot/deliver/deliver.c
+    ../../applications/robot/deliver/deliver_trigger.c
+)
+target_include_directories(test_deliver_phase PRIVATE
+    $<TARGET_PROPERTY:test_deliver_init,INCLUDE_DIRECTORIES>)
+target_compile_definitions(test_deliver_phase PRIVATE
+    ROBOT_PROFILE_INFANTRY=0 ROBOT_PROFILE_SENTINEL=1)
+target_compile_features(test_deliver_phase PRIVATE c_std_11)
+target_compile_options(test_deliver_phase PRIVATE
+    -Wall -Wextra -Wpedantic -Werror -ffunction-sections -fdata-sections)
+target_link_options(test_deliver_phase PRIVATE -Wl,--gc-sections)
+target_link_libraries(test_deliver_phase PRIVATE m)
+add_test(NAME deliver_phase COMMAND test_deliver_phase)
+
 add_library(rm_deliver_trigger_host STATIC
     ../../applications/robot/deliver/deliver_trigger.c
 )

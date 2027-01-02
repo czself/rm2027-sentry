@@ -48,6 +48,8 @@ public:
 
   std::vector<Armor> detect(const cv::Mat & input);
 
+  std::vector<Armor> detectSticker(const cv::Mat & rgb_img);
+
   cv::Mat preprocessImage(const cv::Mat & input);
   std::vector<Light> findLights(const cv::Mat & rbg_img, const cv::Mat & binary_img);
   std::vector<Armor> matchLights(const std::vector<Light> & lights);
@@ -60,6 +62,12 @@ public:
   int detect_color;
   LightParams l;
   ArmorParams a;
+
+  // Independent of the LED/blank-panel classifier settings.
+  bool sticker_only_mode = false;
+  std::string sticker_target_number = "4";
+  double sticker_digit_height_m = 0.100;
+  double sticker_classifier_threshold = 0.70;
 
   std::unique_ptr<NumberClassifier> classifier;
 
@@ -76,6 +84,11 @@ private:
 
   std::vector<Light> lights_;
   std::vector<Armor> armors_;
+
+  cv::Rect sticker_search_roi_;
+  unsigned sticker_roi_frames_ = 0;
+  cv::Mat sticker_blue_, sticker_small_, sticker_mask_;
+  cv::Mat sticker_labels_, sticker_stats_, sticker_centroids_;
 };
 
 }  // namespace rm_auto_aim

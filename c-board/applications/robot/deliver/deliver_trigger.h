@@ -17,6 +17,10 @@ typedef struct {
 bool Deliver_ContinuousRequested(bool continuous_mode, bool trigger_down,
                                   bool auto_aim, bool auto_enabled, bool authorized);
 
+/** Held operator trigger, AF enabled in auto aim, waiting for authorization. */
+bool Deliver_ContinuousWaiting(bool continuous_mode, bool trigger_down,
+                                bool auto_aim, bool auto_enabled, bool authorized);
+
 void SingleDeliveryTrigger_Init(SingleDeliveryTrigger *trigger);
 
 /**
@@ -26,6 +30,11 @@ void SingleDeliveryTrigger_Init(SingleDeliveryTrigger *trigger);
 bool SingleDeliveryTrigger_Update(SingleDeliveryTrigger *trigger,
                                      bool single_mode,
                                      bool trigger_down);
+
+/** Count the input once, but never defer a held or currently blocked press. */
+bool SingleDeliveryTrigger_TryImmediate(SingleDeliveryTrigger *trigger,
+                                        bool single_mode, bool trigger_down,
+                                        bool fresh_press, bool ready_and_idle);
 
 #ifdef __cplusplus
 }

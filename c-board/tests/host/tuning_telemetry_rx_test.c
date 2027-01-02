@@ -154,6 +154,35 @@ static void TestOverrun(void)
     CHECK(count == 1U && strcmp(lines[0], "new") == 0);
 }
 
+static void TestBenchSingleShotCommand(void)
+{
+    CHECK(TuningTelemetry_IsBenchSingleShotCommand("FS"));
+    CHECK(!TuningTelemetry_IsBenchSingleShotCommand("FS 1"));
+    CHECK(!TuningTelemetry_IsBenchSingleShotCommand("FS "));
+    CHECK(!TuningTelemetry_IsBenchSingleShotCommand("F"));
+    CHECK(!TuningTelemetry_IsBenchSingleShotCommand(""));
+    CHECK(!TuningTelemetry_IsBenchSingleShotCommand(NULL));
+}
+
+static void TestFireCommand(void)
+{
+    const char *invalid[] = {"", "FIR", "FIRE1", "FIRE 1", "FIRE ", " FIRE",
+                             "FIRE\t", "fire", "AF 1"};
+    CHECK(!TuningTelemetry_ParseFireCommand(NULL));
+    for (size_t i = 0U; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        CHECK(!TuningTelemetry_ParseFireCommand(invalid[i]));
+    }
+
+    Reset(0U);
+    WriteBytes("FI", 2U);
+    Poll();
+    CHECK(count == 0U);
+    const char rest[] = "RE\r\nFIRE\0 1\n";
+    WriteBytes(rest, sizeof(rest) - 1U);
+    Poll();
+    CHECK(count == 1U && TuningTelemetry_ParseFireCommand(lines[0]));
+}
+
 static void TestAutoFireCommand(void)
 {
     bool enabled = false;
@@ -223,6 +252,8 @@ int main(void)
 {
     TestAxisCommand();
     TestVisionSpeedFfCommand();
+    TestBenchSingleShotCommand();
+    TestFireCommand();
     TestAutoFireCommand();
     TestLines();
     TestLineLimits();

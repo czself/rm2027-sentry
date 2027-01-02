@@ -8,7 +8,8 @@
  * 任一条件不满足则降级。AUTHORIZED 是所有门控均通过的必经之路；
  * DELIVER_ADVICE 只是必要条件之一，不能单独驱动供料。
  *
- * 编译期默认关闭（SENTINEL_AUTO_DELIVER_ENABLED=0）；AF 1 显式启用后，
+ * 自主投送编译期开关保持关闭（SENTINEL_AUTO_DELIVER_ENABLED=0）；
+ * AF 0/1 仅控制操作手触发的相位门控，上电值由 VISION_PHASE_FIRE_GATE_DEFAULT 决定。
  * 实际连发仍由投送层检查自动瞄准模式、SC 连发档与 SD 扳机。
  */
 

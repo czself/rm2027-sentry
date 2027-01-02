@@ -19,11 +19,14 @@ typedef struct {
     float min_radius_m;
     float max_radius_m;
     float fire_window_deg; /* Maximum half-window, further limited by geometry. */
+    /* Zero preserves the legacy single-threshold behavior for old initializers. */
+    float center_lock_exit_rad_s;
 } GimbalAntiSpinConfig;
 
 typedef struct {
     bool spinning;
     uint8_t last_target_id;
+    bool center_locked;
 } GimbalAntiSpinState;
 
 typedef struct {
@@ -46,6 +49,7 @@ static inline void GimbalAntiSpin_Reset(GimbalAntiSpinState *state)
 {
     if (state != NULL) {
         state->spinning = false;
+        state->center_locked = false;
         state->last_target_id = UINT8_MAX;
     }
 }
@@ -56,6 +60,7 @@ static inline bool GimbalAntiSpin_ConfigValid(const GimbalAntiSpinConfig *cfg)
            Gimbal_FloatIsFinite(cfg->spin_enter_rad_s) &&
            Gimbal_FloatIsFinite(cfg->spin_exit_rad_s) &&
            Gimbal_FloatIsFinite(cfg->center_lock_rad_s) &&
+           Gimbal_FloatIsFinite(cfg->center_lock_exit_rad_s) &&
            Gimbal_FloatIsFinite(cfg->max_predict_s) &&
            Gimbal_FloatIsFinite(cfg->min_radius_m) &&
            Gimbal_FloatIsFinite(cfg->max_radius_m) &&
@@ -63,6 +68,9 @@ static inline bool GimbalAntiSpin_ConfigValid(const GimbalAntiSpinConfig *cfg)
            cfg->spin_enter_rad_s > 0.0f && cfg->spin_exit_rad_s >= 0.0f &&
            cfg->spin_exit_rad_s < cfg->spin_enter_rad_s &&
            cfg->center_lock_rad_s >= cfg->spin_enter_rad_s &&
+           (cfg->center_lock_exit_rad_s == 0.0f ||
+            (cfg->center_lock_exit_rad_s >= cfg->spin_exit_rad_s &&
+             cfg->center_lock_exit_rad_s < cfg->center_lock_rad_s)) &&
            cfg->max_predict_s >= 0.0f && cfg->min_radius_m > 0.0f &&
            cfg->max_radius_m >= cfg->min_radius_m &&
            cfg->fire_window_deg >= 0.0f && cfg->fire_window_deg <= 180.0f;
@@ -197,6 +205,7 @@ static inline void GimbalAntiSpin_Solve(
 
     if (state->last_target_id != target_id) {
         state->spinning = false;
+        state->center_locked = false;
         state->last_target_id = target_id;
     }
     const float spin_rate = fabsf(v_yaw_rad_s);
@@ -253,8 +262,16 @@ static inline void GimbalAntiSpin_Solve(
         }
     }
 
-    const bool center_locked = state->spinning &&
-        (mode == 2U || spin_rate >= cfg->center_lock_rad_s);
+    const float center_exit = cfg->center_lock_exit_rad_s > 0.0f
+        ? cfg->center_lock_exit_rad_s : cfg->center_lock_rad_s;
+    if (!state->spinning) {
+        state->center_locked = false;
+    } else if (mode == 2U || spin_rate >= cfg->center_lock_rad_s) {
+        state->center_locked = true;
+    } else if (spin_rate < center_exit) {
+        state->center_locked = false;
+    }
+    const bool center_locked = state->center_locked;
     const float aim_x_level = center_locked ? xc - best_radius * cosf(los) : best_x;
     const float aim_y_level = center_locked ? yc - best_radius * sinf(los) : best_y;
     /* T^-1 = Rx(-roll)Ry(-pitch), returning the selected 3D plate point to
@@ -359,6 +376,33 @@ static inline GimbalBallisticSolution GimbalAntiSpin_SolveWithBallistics(
             r->roll_deg, b->speed_mps, b->drag_k, b->max_comp_deg, b->muzzle_forward_m);
     }
     return solution;
+}
+
+/* Reuse the capture-frame kinematics, advancing the impact phase on EVERY
+ * control tick. Never rebase an old packet on the current moving gimbal.
+ * Age is the perception receipt age, not a NAV heartbeat or extrapolation cap. */
+static inline bool GimbalAntiSpin_FireWindowAtAge(
+    GimbalAntiSpinState *state, const GimbalAntiSpinConfig *cfg,
+    const GimbalAntiSpinRequest *request, const GimbalAntiSpinBallistics *ballistics,
+    uint32_t age_ms, uint32_t max_age_ms, GimbalAntiSpinResult *out)
+{
+    if (out == NULL) {
+        return false;
+    }
+    *out = (GimbalAntiSpinResult){.fire_window_ok = false};
+    if (request == NULL || ballistics == NULL || age_ms == UINT32_MAX ||
+        age_ms > max_age_ms) {
+        return false;
+    }
+    GimbalAntiSpinRequest aged = *request;
+    aged.lead_s += (float)age_ms * 0.001f;
+    const GimbalBallisticSolution solution = GimbalAntiSpin_SolveWithBallistics(
+        state, cfg, &aged, ballistics, out);
+    if (!out->ekf_reconstructed ||
+        (ballistics->enabled && (!solution.valid || solution.clamped))) {
+        out->fire_window_ok = false;
+    }
+    return out->fire_window_ok;
 }
 
 #endif /* ROBOT_GIMBAL_ANTISPIN_H */

@@ -30,6 +30,14 @@ void ExtendedKalmanFilter::setState(const Eigen::VectorXd & x0)
   P_pri = P_post;
 }
 
+void ExtendedKalmanFilter::projectState(
+  const Eigen::VectorXd & state, const Eigen::MatrixXd & jacobian)
+{
+  const Eigen::MatrixXd projected = jacobian * P_post * jacobian.transpose();
+  P_post = 0.5 * (projected + projected.transpose());
+  setState(state);
+}
+
 void ExtendedKalmanFilter::reset(const Eigen::VectorXd & x0)
 {
   setState(x0);

@@ -9,6 +9,12 @@ bool Deliver_ContinuousRequested(bool continuous_mode, bool trigger_down,
            (!auto_aim || !auto_enabled || authorized);
 }
 
+bool Deliver_ContinuousWaiting(bool continuous_mode, bool trigger_down,
+                                bool auto_aim, bool auto_enabled, bool authorized)
+{
+    return continuous_mode && trigger_down && auto_aim && auto_enabled && !authorized;
+}
+
 void SingleDeliveryTrigger_Init(SingleDeliveryTrigger *trigger)
 {
     if (trigger == NULL) {
@@ -39,4 +45,14 @@ bool SingleDeliveryTrigger_Update(SingleDeliveryTrigger *trigger,
         trigger->activation_count++;
     }
     return true;
+}
+
+bool SingleDeliveryTrigger_TryImmediate(SingleDeliveryTrigger *trigger,
+                                        bool single_mode, bool trigger_down,
+                                        bool fresh_press, bool ready_and_idle)
+{
+    /* Consume even a rejected level so it cannot fire when readiness returns. */
+    const bool activated = SingleDeliveryTrigger_Update(trigger, single_mode,
+                                                       trigger_down);
+    return activated && fresh_press && ready_and_idle;
 }

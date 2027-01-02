@@ -18,8 +18,14 @@ float DWT_GetDeltaT(uint32_t *last)
 
 static void TestSpinYaw(void)
 {
+    CHECK(YAW_BASE_RATE_CURRENT_FF_K == 960.0f);
+    /* Fresh-battery bench gains; reserve 7500 for spin feedforward. */
+    CHECK(YAW_ANGLE_KP == 32.0f && YAW_ANGLE_KI == 0.0f && YAW_ANGLE_KD == 0.95f);
+    CHECK(YAW_SPEED_KP == 200.0f && YAW_SPEED_KI == 15.0f && YAW_SPEED_KD == 0.0f);
+    CHECK(YAW_SPEED_MAX_OUT == 22500.0f && YAW_BASE_RATE_CURRENT_FF_MAX == 7500.0f);
     CHECK(YAW_SPEED_MAX_OUT + YAW_BASE_RATE_CURRENT_FF_MAX <= GM6020_COMMAND_LIMIT);
     CHECK(YAW_SPEED_I_MAX <= YAW_SPEED_MAX_OUT);
+    /* +/-7.5 rad/s needs 7200, leaving 300 below the 7500 cap without clipping. */
     const float rates[] = {-7.5f, -5.66f, -5.5f, 5.5f, 5.66f, 7.5f};
     const float cap = fminf(YAW_BASE_RATE_CURRENT_FF_MAX,
                            GM6020_COMMAND_LIMIT - YAW_SPEED_MAX_OUT);
@@ -30,9 +36,9 @@ static void TestSpinYaw(void)
         CHECK(fabsf(ff) > 5000.0f && fabsf(ff) < cap);
         CHECK(fabsf(ff) + YAW_SPEED_MAX_OUT <= GM6020_COMMAND_LIMIT);
     }
-    /* Feedforward now supplies the observed total demand instead of making
-     * speed P/integral provide the missing 1286 command units. */
-    CHECK(fabsf(YAW_BASE_RATE_CURRENT_FF_K * 5.663780f - 6277.465f) < 15.0f);
+    /* axisy2: total demand approx -5382 at base_rate +5.625 rad/s.
+     * Rounded K=960 leaves only 18 command units for the speed PID. */
+    CHECK(fabsf(YAW_BASE_RATE_CURRENT_FF_K * 5.625f - 5382.0f) < 20.0f);
     CHECK(Gimbal_BaseRateCurrentFeedforward(100, YAW_BASE_RATE_CURRENT_FF_K,
         YAW_BASE_RATE_FF_DEADBAND_RAD_S, cap) == -cap);
     CHECK(Gimbal_BaseRateCurrentFeedforward(-100, YAW_BASE_RATE_CURRENT_FF_K,
@@ -50,7 +56,7 @@ static void TestSpinYaw(void)
     CHECK(filtered > 0.90f * 7.5f && filtered < 7.5f);
     CHECK(old_filtered < 0.40f * 7.5f);
     /* Alternating +/- half of one CAN RPM quantization bin is attenuated,
-     * not amplified; even with K=1110 its residual is under 23 command. */
+     * not amplified; the calibrated gain leaves under 23 command. */
     const float half_bin = 0.5f * 6.283185307179586f / 60.0f;
     filtered = 5.66f;
     for (unsigned i = 0U; i < 20U; ++i) {
@@ -68,8 +74,12 @@ static void TestSpinYaw(void)
 
 int main(void)
 {
+    /* af1_test1 calibrated defaults; runtime PT/YT still override these. */
+    CHECK(VISION_PITCH_TRIM_DEFAULT_DEG == 5.90f);
+    CHECK(VISION_YAW_TRIM_DEFAULT_DEG == 1.25f);
+    CHECK(VISION_FIRE_MECH_DELAY_MS == 40.0f);
     TestSpinYaw();
-    /* Four spin cycles do not identify phase margin or the stiction plant. */
+    /* Fresh-battery bench gains suppress the measured 10.9 Hz pitch buzz. */
     CHECK(PITCH_ANGLE_KP == 60.0f && PITCH_ANGLE_KI == 0.0f && PITCH_ANGLE_KD == 0.60f);
     CHECK(PITCH_SPEED_KP == 55.0f && PITCH_SPEED_KI == 75.0f && PITCH_SPEED_KD == 0.0f);
     const float pitch = 1.83f;

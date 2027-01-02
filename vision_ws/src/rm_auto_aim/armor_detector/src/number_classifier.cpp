@@ -84,37 +84,31 @@ void NumberClassifier::extractNumbers(const cv::Mat & src, std::vector<Armor> & 
   }
 }
 
+void NumberClassifier::classifySingle(
+  const cv::Mat & bin_20x28, std::string & number, float & confidence)
+{
+  // Keep the same normalization and softmax as the LED classifier.
+  cv::Mat image = bin_20x28.clone();
+  image = image / 255.0;
+  cv::Mat blob;
+  cv::dnn::blobFromImage(image, blob);
+  net_.setInput(blob);
+  const cv::Mat outputs = net_.forward();
+  const float max_prob = *std::max_element(outputs.begin<float>(), outputs.end<float>());
+  cv::Mat softmax_prob;
+  cv::exp(outputs - max_prob, softmax_prob);
+  softmax_prob /= static_cast<float>(cv::sum(softmax_prob)[0]);
+  double probability;
+  cv::Point class_id;
+  cv::minMaxLoc(softmax_prob.reshape(1, 1), nullptr, &probability, nullptr, &class_id);
+  confidence = static_cast<float>(probability);
+  number = class_names_.at(class_id.x);
+}
+
 void NumberClassifier::classify(std::vector<Armor> & armors)
 {
   for (auto & armor : armors) {
-    cv::Mat image = armor.number_img.clone();
-
-    // Normalize
-    image = image / 255.0;
-
-    // Create blob from image
-    cv::Mat blob;
-    cv::dnn::blobFromImage(image, blob);
-
-    // Set the input blob for the neural network
-    net_.setInput(blob);
-    // Forward pass the image blob through the model
-    cv::Mat outputs = net_.forward();
-
-    // Do softmax
-    float max_prob = *std::max_element(outputs.begin<float>(), outputs.end<float>());
-    cv::Mat softmax_prob;
-    cv::exp(outputs - max_prob, softmax_prob);
-    float sum = static_cast<float>(cv::sum(softmax_prob)[0]);
-    softmax_prob /= sum;
-
-    double confidence;
-    cv::Point class_id_point;
-    minMaxLoc(softmax_prob.reshape(1, 1), nullptr, &confidence, nullptr, &class_id_point);
-    int label_id = class_id_point.x;
-
-    armor.confidence = confidence;
-    armor.number = class_names_[label_id];
+    classifySingle(armor.number_img, armor.number, armor.confidence);
 
     bool rejected_by_cls = (armor.confidence < threshold);
     if (!rejected_by_cls) {

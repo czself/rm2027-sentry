@@ -37,6 +37,12 @@ void TuningTelemetry_RxDrain(TuningTelemetryRx *rx,
                              uint32_t before, uint32_t after,
                              void (*on_line)(const char *));
 
+/** Match exactly one FS line with no arguments or surrounding whitespace. */
+bool TuningTelemetry_IsBenchSingleShotCommand(const char *line);
+
+/** Match exactly one FIRE line with no arguments or surrounding whitespace. */
+bool TuningTelemetry_ParseFireCommand(const char *line);
+
 /** Parse only AF <0|1>, allowing surrounding argument whitespace. */
 bool TuningTelemetry_ParseAutoFireCommand(const char *line, bool *enabled);
 

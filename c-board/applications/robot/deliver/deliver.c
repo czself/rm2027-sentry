@@ -34,6 +34,13 @@ static uint8_t pending_deliveries = 0;
 static float loader_speed_cmd = 0.0f;
 static uint32_t loader_speed_tick = 0U;
 static uint32_t loader_position_tick = 0U;
+static bool loader_zero_speed_hold = false;
+#if ROBOT_PROFILE_SENTINEL
+/* Retain the window's budget across trigger releases, including SC off/on. */
+static float window_start_out_angle_deg = 0.0f;
+static bool window_step_started = false;
+static bool window_step_done = false;
+#endif
 static uint32_t single_delivery_start_ms = 0U;
 static uint32_t single_settle_start_ms = 0U;
 static uint32_t single_hold_start_ms = 0U;
@@ -42,6 +49,8 @@ static uint32_t single_start_count = 0U;
 static uint8_t single_hold_active = 0U;
 static SingleDeliveryTrigger single_trigger;
 static RobotFireMode_e input_deliver_mode = ROBOT_DELIVER_DISABLED;
+static RobotFireMode_e last_input_deliver_mode = ROBOT_DELIVER_DISABLED;
+static uint8_t bench_single_shot_requested = 0U;
 static uint8_t input_deliver_trigger_down = 0U;
 static uint8_t input_deliver_trigger_pressed = 0U;
 static float loader_ref_last = 0.0f;
@@ -228,6 +237,22 @@ static void StopLoader(uint32_t now)
     loader_speed_tick = now;
     loader_position_tick = now;
     loader_ref_last = 0.0f;
+    loader_zero_speed_hold = false;
+}
+
+static void HoldLoaderZeroSpeed(uint32_t now)
+{
+    if (!loader_zero_speed_hold) {
+        (void)PublishMotorCommandWithReset(motor_loader, LOADER_RUN_LOOP_CONTINUOUS,
+            0.0f, MOTOR_ENALBED, DJI_MOTOR_PID_RESET_ALL);
+    } else {
+        (void)PublishMotorCommand(motor_loader, LOADER_RUN_LOOP_CONTINUOUS,
+            0.0f, MOTOR_ENALBED, true);
+    }
+    loader_speed_cmd = 0.0f;
+    loader_speed_tick = loader_position_tick = now;
+    loader_ref_last = 0.0f;
+    loader_zero_speed_hold = true;
 }
 
 static void ResetLoaderJamRecovery(bool clear_retry_count)
@@ -238,6 +263,16 @@ static void ResetLoaderJamRecovery(bool clear_retry_count)
     if (clear_retry_count) {
         loader_jam_retry_count = 0U;
     }
+}
+
+/* Pausing at a phase boundary must not forgive a jam or unlock a fault.
+ * Releasing the operator trigger retains the existing explicit rearm path. */
+static void PauseLoaderJamRecovery(void)
+{
+    if (loader_jam_state != DELIVER_LOADER_JAM_LOCKED) {
+        loader_jam_state = DELIVER_LOADER_JAM_IDLE;
+    }
+    loader_jam_stall_start_ms = loader_jam_reverse_start_ms = 0U;
 }
 
 static float LoaderFinalOutput(void)
@@ -330,6 +365,12 @@ static bool UpdateLoaderJamRecovery(uint32_t now)
  *============================================================================*/
 bool Deliver_Init(void)
 {
+#if ROBOT_PROFILE_SENTINEL
+    window_start_out_angle_deg = 0.0f;
+    window_step_started = window_step_done = false;
+#endif
+    last_input_deliver_mode = ROBOT_DELIVER_DISABLED;
+    bench_single_shot_requested = 0U;
     SingleDeliveryTrigger_Init(&single_trigger);
     input_deliver_mode = ROBOT_DELIVER_DISABLED;
     input_deliver_trigger_down = 0U;
@@ -413,6 +454,9 @@ bool Deliver_Init(void)
     };
     motor_loader = DJIMotorInit(&loader_config);
     if (motor_loader) {
+        /* M2006 原生编码器方向固定，禁止齿隙抖动触发自动反相。 */
+        motor_loader->angle_feedback_sign = 1;
+        motor_loader->angle_feedback_locked = 1U;
         (void)PublishMotorCommand(motor_loader, LOADER_INIT_LOOP, 0.0f,
                                   MOTOR_STOP, true);
     }
@@ -428,6 +472,16 @@ void Deliver_Update(Input_Data_t *input)
     uint8_t continuous_requested;
     bool single_trigger_activated;
     float friction_target_speed;
+    bool phase_gated = false;
+    bool phase_waiting = false;
+
+#if ROBOT_PROFILE_SENTINEL
+    /* Observe closure even with SC/SD off or another stop condition active. */
+    const bool authorized = Gimbal_IsSentinelFireAuthorized();
+    if (!Gimbal_IsSentinelFireWindowOpen()) {
+        window_step_started = window_step_done = false;
+    }
+#endif
 
     if (input == NULL) {
         input_deliver_mode = ROBOT_DELIVER_DISABLED;
@@ -439,6 +493,7 @@ void Deliver_Update(Input_Data_t *input)
     }
 
     input_deliver_mode = input->deliver_mode;
+    last_input_deliver_mode = input->deliver_mode;
     input_deliver_trigger_down = input->deliver_trigger_down;
     input_deliver_trigger_pressed = input->deliver_trigger_pressed;
     if (!input->online || input->emergency_stop) {
@@ -447,15 +502,22 @@ void Deliver_Update(Input_Data_t *input)
         return;
     }
 
-    /*
-     * 单发的一次性语义由执行层根据稳定电平维护。遥控边沿只用于诊断，
-     * 即使某一帧 changed_mask 丢失，也不会漏掉已经稳定上拨的 SD。
-     */
+#if ROBOT_PROFILE_SENTINEL
+    /* 哨兵只接受本周期可执行的新按键。恢复信号时的高电平不能补发。 */
+    single_trigger_activated = SingleDeliveryTrigger_TryImmediate(
+        &single_trigger, input->deliver_mode == ROBOT_DELIVER_SINGLE,
+        input->deliver_trigger_down != 0U, input->deliver_trigger_pressed != 0U,
+        friction_ready && !single_delivery_active && !single_hold_active &&
+        pending_deliveries == 0U && deliver_state == DELIVER_FRICTION_ON);
+#else
+    /* 步兵保留稳定电平触发和原有队列语义。 */
     single_trigger_activated = SingleDeliveryTrigger_Update(
         &single_trigger, input->deliver_mode == ROBOT_DELIVER_SINGLE,
         input->deliver_trigger_down != 0U);
+#endif
 
     if (!MinimalReferee_AllowShoot()) {
+        bench_single_shot_requested = 0U;
         MDBG_SHT("stop by referee lock");
         Deliver_Stop();
         return;
@@ -468,7 +530,7 @@ void Deliver_Update(Input_Data_t *input)
     }
 
     if (input->deliver_mode == ROBOT_DELIVER_SINGLE) {
-        /* SD 每次上拨只消费一次；忙时最多保留一个待发请求。 */
+        /* 哨兵只在本次控制周期内转交请求，步兵允许忙时排队。 */
         if (single_trigger_activated) {
             if (pending_deliveries < LOADER_SINGLE_QUEUE_LIMIT) {
                 pending_deliveries++;
@@ -479,7 +541,19 @@ void Deliver_Update(Input_Data_t *input)
                 MDBG_SHT("single trigger dropped queue full");
             }
         }
+
+        /* Consume once; a concurrent RC request takes precedence. */
+        const RmCriticalState state = RmCritical_Enter();
+        const uint8_t bench_requested = bench_single_shot_requested;
+        bench_single_shot_requested = 0U;
+        if (bench_requested != 0U && friction_ready != 0U &&
+            single_delivery_active == 0U && single_hold_active == 0U &&
+            pending_deliveries == 0U) {
+            pending_deliveries = 1U;
+        }
+        RmCritical_Exit(state);
     } else {
+        bench_single_shot_requested = 0U;
         /* 模式切换时不允许遗留的单发目标与连发速度环并存。 */
         single_delivery_active = 0U;
         pending_deliveries = 0U;
@@ -489,11 +563,34 @@ void Deliver_Update(Input_Data_t *input)
 
 #if ROBOT_PROFILE_SENTINEL
     /* Gate only the loader; SC enabled below still keeps friction spun up. */
+    const bool auto_aim = RobotControl_IsAutoAim(input->control_mode);
+    const bool auto_enabled = Gimbal_IsSentinelAutoDeliverEnabled();
+    phase_gated = input->deliver_mode == ROBOT_DELIVER_CONTINUOUS &&
+        input->deliver_trigger_down != 0U && auto_aim && auto_enabled;
+    phase_waiting = Deliver_ContinuousWaiting(
+        input->deliver_mode == ROBOT_DELIVER_CONTINUOUS,
+        input->deliver_trigger_down != 0U, auto_aim, auto_enabled, authorized);
     continuous_requested = Deliver_ContinuousRequested(
         input->deliver_mode == ROBOT_DELIVER_CONTINUOUS,
-        input->deliver_trigger_down != 0U,
-        RobotControl_IsAutoAim(input->control_mode),
-        Gimbal_IsSentinelAutoDeliverEnabled(), Gimbal_IsSentinelFireAuthorized()) ? 1U : 0U;
+        input->deliver_trigger_down != 0U, auto_aim, auto_enabled, authorized) ? 1U : 0U;
+    if (phase_gated && authorized) {
+        const float out_angle_deg = LoaderTotalAngle() / LOADER_GEAR_RATIO;
+        if (!window_step_started) {
+            /* Covers a fresh window and first trigger press in an open window.
+             * A repress resumes the same budget instead of latching anew. */
+            window_start_out_angle_deg = out_angle_deg;
+            window_step_started = true;
+        }
+        if (!window_step_done && loader_jam_state == DELIVER_LOADER_JAM_IDLE &&
+            fabsf(out_angle_deg - window_start_out_angle_deg) >=
+                LOADER_PHASE_WINDOW_STEP_DEG) {
+            window_step_done = true;
+        }
+        if (window_step_done) {
+            continuous_requested = 0U;
+            phase_waiting = true; /* Reuse the active SPEED_LOOP ref=0 hold. */
+        }
+    }
 #else
     continuous_requested =
         (input->deliver_mode == ROBOT_DELIVER_CONTINUOUS &&
@@ -544,6 +641,10 @@ void Deliver_Update(Input_Data_t *input)
 
     /* 摩擦轮完成升速并稳定前，不允许供料；严重掉速会中止当前动作。 */
     if (friction_ready == 0U) {
+#if ROBOT_PROFILE_SENTINEL
+        /* 本周期更新轮速后失去就绪，不能把请求留给恢复后的周期。 */
+        pending_deliveries = 0U;
+#endif
         if (single_delivery_active != 0U || single_hold_active != 0U) {
             single_delivery_active = 0U;
             single_hold_active = 0U;
@@ -566,9 +667,19 @@ void Deliver_Update(Input_Data_t *input)
         if (!last_continuous_mode) {
             loader_speed_cmd = 0.0f;
             loader_speed_tick = now;
-            ResetLoaderJamRecovery(true);
+            if (phase_gated) {
+                PauseLoaderJamRecovery();
+            } else {
+                ResetLoaderJamRecovery(true);
+            }
         }
-        if (loader_jam_state == DELIVER_LOADER_JAM_IDLE &&
+        /* Phase windows are only ~210 ms. Do not spend their first 20 ms
+         * commanding zero followed by a 130 ms software ramp. The speed PID's
+         * 6000 output cap and the existing jam recovery still bound the launch. */
+        if (phase_gated && loader_jam_state == DELIVER_LOADER_JAM_IDLE) {
+            loader_speed_cmd = speed_target;
+            loader_speed_tick = now;
+        } else if (loader_jam_state == DELIVER_LOADER_JAM_IDLE &&
             loader_speed_tick != 0U) {
             dt_ms = (float)(now - loader_speed_tick);
             loader_speed_tick = now;
@@ -576,7 +687,20 @@ void Deliver_Update(Input_Data_t *input)
             loader_speed_cmd = MoveToward(loader_speed_cmd, speed_target,
                                           max_delta);
         }
+#if ROBOT_PROFILE_SENTINEL
+        const bool phase_recovering = phase_gated &&
+            loader_jam_state == DELIVER_LOADER_JAM_REVERSING;
+#endif
         jam_handled = UpdateLoaderJamRecovery(now);
+#if ROBOT_PROFILE_SENTINEL
+        if (phase_recovering && loader_jam_state == DELIVER_LOADER_JAM_IDLE) {
+            /* Recovery completed: retry one tooth from the post-reverse angle.
+             * Reverse distance must never count as a completed feed step. */
+            window_start_out_angle_deg = LoaderTotalAngle() / LOADER_GEAR_RATIO;
+            window_step_started = true;
+            window_step_done = false;
+        }
+#endif
         if (!jam_handled && !last_continuous_mode) {
             (void)PublishMotorCommandWithReset(
                 motor_loader, LOADER_RUN_LOOP_CONTINUOUS, loader_speed_cmd,
@@ -593,9 +717,11 @@ void Deliver_Update(Input_Data_t *input)
             MDBG_SHT("enter continuous");
         }
         last_continuous_mode = 1U;
+        loader_zero_speed_hold = false;
         single_delivery_active = 0;
         pending_deliveries = 0;
     } else if (deliver_state == DELIVER_SINGLE) {
+        loader_zero_speed_hold = false;
         bool delivery_started = false;
 
         if (last_continuous_mode) {
@@ -696,21 +822,72 @@ void Deliver_Update(Input_Data_t *input)
             MDBG_SHT("exit continuous");
         }
         last_continuous_mode = 0U;
-        ResetLoaderJamRecovery(true);
+        if (phase_waiting) {
+            PauseLoaderJamRecovery();
+        } else {
+            ResetLoaderJamRecovery(true);
+        }
         single_delivery_active = 0;
         pending_deliveries = 0;
         single_hold_active = 0U;
         single_settle_start_ms = 0U;
-        StopLoader(now);
+        if (phase_waiting && loader_jam_state != DELIVER_LOADER_JAM_LOCKED) {
+            HoldLoaderZeroSpeed(now);
+        } else {
+            StopLoader(now);
+        }
     }
+}
+
+bool Deliver_RequestBenchSingleShot(void)
+{
+    const RmCriticalState state = RmCritical_Enter();
+    const bool accepted = DJIMotorGlobalOutputEnabled() &&
+                          deliver_state == DELIVER_FRICTION_ON &&
+                          friction_ready != 0U &&
+                          last_input_deliver_mode == ROBOT_DELIVER_SINGLE &&
+                          single_delivery_active == 0U &&
+                          single_hold_active == 0U &&
+                          pending_deliveries == 0U &&
+                          bench_single_shot_requested == 0U;
+    if (accepted) {
+        bench_single_shot_requested = 1U;
+    }
+    RmCritical_Exit(state);
+    return accepted;
+}
+
+bool Deliver_RequestDebugSingleShot(void)
+{
+    /* 调参任务优先级低于控制任务，检查和入队之间不能被更新或停机打断。 */
+    const RmCriticalState state = RmCritical_Enter();
+    const bool accepted = input_deliver_mode == ROBOT_DELIVER_SINGLE &&
+#if ROBOT_PROFILE_SENTINEL
+                          deliver_state == DELIVER_FRICTION_ON &&
+                          !single_delivery_active && !single_hold_active &&
+                          !bench_single_shot_requested && !pending_deliveries &&
+#endif
+                          friction_ready == 1U &&
+                          g_robot.input.online != 0U &&
+                          g_robot.input.emergency_stop == 0U &&
+                          g_robot.emergency_stop == 0U &&
+                          MinimalReferee_AllowShoot() &&
+                          pending_deliveries < LOADER_SINGLE_QUEUE_LIMIT;
+    if (accepted) {
+        pending_deliveries++;
+    }
+    RmCritical_Exit(state);
+    return accepted;
 }
 
 void Deliver_Stop(void)
 {
+    last_input_deliver_mode = ROBOT_DELIVER_DISABLED;
+    bench_single_shot_requested = 0U;
     /* 扳机消费锁存由输入电平重装；停机本身不能制造新的单发请求。 */
     deliver_state = DELIVER_OFF;
     single_delivery_active = 0;
-    pending_deliveries = 0;
+    pending_deliveries = 0U;  /* 同时清除 SD 和串口 FIRE 的待发请求。 */
     single_hold_active = 0U;
     single_settle_start_ms = 0U;
     single_hold_start_ms = 0U;

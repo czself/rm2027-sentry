@@ -50,9 +50,9 @@ static float yaw_speed_ref_last = 0.0f;
 static float pitch_speed_ref_last = 0.0f;
 static float yaw_hold_ref = 0.0f;
 static float pitch_hold_ref = 0.0f;
-/* Bench-only camera-optical-axis align trim (degrees). */
-static float vision_pitch_trim_deg = 0.0f;
-static float vision_yaw_trim_deg = 0.0f;
+/* Camera aim calibration (degrees); PT/YT can override these defaults. */
+static float vision_pitch_trim_deg = VISION_PITCH_TRIM_DEFAULT_DEG;
+static float vision_yaw_trim_deg = VISION_YAW_TRIM_DEFAULT_DEG;
 /* Bench-only absolute pitch reference (PG command, IMU deg). */
 static float bench_pitch_ref_deg = 0.0f;
 static bool bench_pitch_ref_valid = false;
@@ -102,7 +102,7 @@ static float vision_abs_target_distance_m = 0.0f;
 static uint8_t vision_antispin_mode = VISION_ANTISPIN_MODE;
 static const GimbalAntiSpinConfig vision_antispin_config = {
     .spin_enter_rad_s = 1.5f, .spin_exit_rad_s = 1.0f,
-    .center_lock_rad_s = 2.5f, .max_predict_s = GIMBAL_ANTISPIN_MAX_PREDICT_S,
+    .center_lock_rad_s = 2.0f, .center_lock_exit_rad_s = 1.4f, .max_predict_s = GIMBAL_ANTISPIN_MAX_PREDICT_S,
     .min_radius_m = 0.12f, .max_radius_m = 0.50f,
     .fire_window_deg = 22.0f, /* Geometry further caps small armor at 14 deg. */
 };
@@ -111,6 +111,8 @@ static bool vision_abs_antispin_reconstructed = false;
 static float vision_abs_antispin_yaw_rate_deg_s = 0.0f;
 static float vision_abs_antispin_pitch_rate_deg_s = 0.0f;
 static bool vision_antispin_fire_window_ok = true;
+static GimbalAntiSpinRequest vision_phase_request;
+static GimbalAntiSpinBallistics vision_phase_ballistics;
 /* All reference-changing commands share one revision. */
 static uint32_t vision_ref_config_version = 0U;
 static const GimbalTargetLeadConfig vision_lead_config = {
@@ -183,7 +185,7 @@ static uint32_t imu_history_head = 0U;
 static uint32_t imu_history_count = 0U;
 
 #if ROBOT_PROFILE_SENTINEL
-static bool vision_auto_deliver_enable = (SENTINEL_AUTO_DELIVER_ENABLED != 0U);
+static bool vision_auto_deliver_enable = (VISION_PHASE_FIRE_GATE_DEFAULT != 0U);
 static SentinelTargetPolicyState sentinel_policy_state;
 static const SentinelTargetPolicyConfig sentinel_policy_config = {
     .rival_only        = (SENTINEL_TARGET_POLICY == SENTINEL_TARGET_POLICY_RIVAL_ONLY),
@@ -1190,7 +1192,8 @@ void Gimbal_Update(Input_Data_t *input)
                     target.seq != vision_lead_sample_seq ||
                     target_id != vision_lead_last_target_id;
                 bool new_identity = target_id != vision_lead_last_target_id;
-                uint32_t frame_ms = new_frame ? now_ms : vision_frame_received_ms;
+                uint32_t frame_ms = new_frame
+                    ? now_ms - RmVisionLink_TargetAgeMs(now_ms) : vision_frame_received_ms;
                 float frame_yaw = new_frame ? attitude.YawTotalAngle : vision_frame_base_yaw_deg;
                 float frame_pitch = new_frame ? attitude.Pitch : vision_frame_base_pitch_deg;
                 float frame_roll = new_frame
@@ -1201,7 +1204,7 @@ void Gimbal_Update(Input_Data_t *input)
                 float base_yaw_deg = frame_yaw;
                 float base_pitch_deg = frame_pitch;
                 float base_roll_deg = frame_roll;
-                if (delay_ms > 0.0f || !new_frame) {
+                if (delay_ms > 0.0f || !new_frame || frame_ms != now_ms) {
                     uint32_t capture_ms = frame_ms - (uint32_t)(delay_ms + 0.5f);
                     float hist_yaw = base_yaw_deg;
                     float hist_pitch = base_pitch_deg;
@@ -1249,22 +1252,22 @@ void Gimbal_Update(Input_Data_t *input)
                     .aim_x_m = target.x, .aim_y_m = target.y, .aim_z_m = target.z,
                     .fire_window_ok = true,
                 };
+                const GimbalAntiSpinRequest request = {
+                    .mode = antispin_mode, .target_id = target_id,
+                    .panels_num = RmVisionTarget_GetPanelsNum(&target),
+                    .x = target.x, .y = target.y, .z = target.z, .yaw = target.yaw,
+                    .vx = target.vx, .vy = target.vy, .vz = target.vz,
+                    .v_yaw = target.v_yaw, .r1 = target.r1, .r2 = target.r2, .dz = target.dz,
+                    .lead_s = lead_ms * 0.001f, .pitch_deg = base_pitch_deg,
+                    .roll_deg = base_roll_deg,
+                };
+                const GimbalAntiSpinBallistics ballistics = {
+                    .enabled = ballistic_enabled, .speed_mps = ballistic_speed,
+                    .drag_k = ballistic_drag_k, .max_comp_deg = VISION_BALLISTIC_MAX_COMP_DEG,
+                    .mech_delay_s = (float)VISION_FIRE_MECH_DELAY_MS * 0.001f,
+                    .muzzle_forward_m = GIMBAL_MUZZLE_FORWARD_M,
+                };
                 if (antispin_mode != 0U) {
-                    const GimbalAntiSpinRequest request = {
-                        .mode = antispin_mode, .target_id = target_id,
-                        .panels_num = RmVisionTarget_GetPanelsNum(&target),
-                        .x = target.x, .y = target.y, .z = target.z, .yaw = target.yaw,
-                        .vx = target.vx, .vy = target.vy, .vz = target.vz,
-                        .v_yaw = target.v_yaw, .r1 = target.r1, .r2 = target.r2, .dz = target.dz,
-                        .lead_s = lead_ms * 0.001f, .pitch_deg = base_pitch_deg,
-                        .roll_deg = base_roll_deg,
-                    };
-                    const GimbalAntiSpinBallistics ballistics = {
-                        .enabled = ballistic_enabled, .speed_mps = ballistic_speed,
-                        .drag_k = ballistic_drag_k, .max_comp_deg = VISION_BALLISTIC_MAX_COMP_DEG,
-                        .mech_delay_s = (float)VISION_FIRE_MECH_DELAY_MS * 0.001f,
-                        .muzzle_forward_m = GIMBAL_MUZZLE_FORWARD_M,
-                    };
                     solution = GimbalAntiSpin_SolveWithBallistics(&antispin_state,
                         &vision_antispin_config, &request, &ballistics, &antispin_result);
                 } else if (ballistic_enabled) {
@@ -1315,6 +1318,8 @@ void Gimbal_Update(Input_Data_t *input)
                         vision_abs_antispin_yaw_rate_deg_s = antispin_result.aim_yaw_rate_deg_s;
                         vision_abs_antispin_pitch_rate_deg_s = antispin_result.aim_pitch_rate_deg_s;
                         vision_antispin_fire_window_ok = antispin_result.fire_window_ok;
+                        vision_phase_request = request;
+                        vision_phase_ballistics = ballistics;
                         vision_abs_target_distance_m = hypotf(
                             hypotf(antispin_result.aim_x_m, antispin_result.aim_y_m),
                             antispin_result.aim_z_m);
@@ -1448,6 +1453,29 @@ void Gimbal_Update(Input_Data_t *input)
              */
             SentinelFireAuthInput fa_input;
             ShootTuningSnapshot deliver_snap;
+
+            /* The absolute aim remains latched to its capture attitude, but
+             * rotor phase must keep moving between packets, including >50 ms
+             * ages where the separate angular extrapolator has reached its cap. */
+            vision_antispin_fire_window_ok = false;
+            if (target_ready && vision_abs_ref_valid &&
+                vision_abs_ref_seq == target.seq && vision_abs_antispin_reconstructed) {
+                RmCriticalState phase_guard = RmCritical_Enter();
+                GimbalAntiSpinState phase_state = vision_antispin_state;
+                const GimbalAntiSpinRequest phase_request = vision_phase_request;
+                const GimbalAntiSpinBallistics phase_ballistics = vision_phase_ballistics;
+                const uint32_t phase_age_ms = now_ms - vision_frame_received_ms;
+                const uint32_t phase_version = vision_ref_config_version;
+                RmCritical_Exit(phase_guard);
+                GimbalAntiSpinResult phase_result;
+                const bool window_ok = GimbalAntiSpin_FireWindowAtAge(
+                    &phase_state, &vision_antispin_config, &phase_request, &phase_ballistics,
+                    phase_age_ms, SENTINEL_FA_TARGET_STALE_MS, &phase_result);
+                phase_guard = RmCritical_Enter();
+                vision_antispin_fire_window_ok =
+                    phase_version == vision_ref_config_version && vision_abs_ref_valid && window_ok;
+                RmCritical_Exit(phase_guard);
+            }
 
             memset(&fa_input, 0, sizeof(fa_input));
             fa_input.now_ms       = now_ms;
@@ -2127,6 +2155,21 @@ bool Gimbal_IsSentinelFireAuthorized(void)
         sentinel_deliver_auth_state.state == SENTINEL_DELIVER_AUTHORIZED;
     RmCritical_Exit(state);
     return authorized;
+#else
+    return false;
+#endif
+}
+
+bool Gimbal_IsSentinelFireWindowOpen(void)
+{
+#if ROBOT_PROFILE_SENTINEL && VISION_ENABLE
+    const RmCriticalState state = RmCritical_Enter();
+    /* Match the phase predicate in target_deliver_advice, without allowing
+     * friction/alignment dropouts to manufacture a new per-window budget. */
+    const bool open = vision_abs_ref_valid && vision_abs_solution_valid &&
+        (!vision_abs_antispin_reconstructed || vision_antispin_fire_window_ok);
+    RmCritical_Exit(state);
+    return open;
 #else
     return false;
 #endif

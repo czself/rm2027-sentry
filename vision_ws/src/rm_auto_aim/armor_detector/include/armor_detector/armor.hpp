@@ -8,6 +8,7 @@
 
 // STL
 #include <algorithm>
+#include <array>
 #include <string>
 
 namespace rm_auto_aim
@@ -61,6 +62,12 @@ struct Armor
   cv::Point2f center;
   ArmorType type;
 
+  // Four measured ink landmarks on the calibrated unlit #4 sticker.
+  bool sticker_pose = false;
+  std::array<cv::Point2f,4> sticker_points;
+  double sticker_digit_height_m = 0.0;  // Positive also marks a sticker with rejected geometry.
+  cv::Rect sticker_digit_rect;  // Measured ink bounds, independent of extrapolated card corners.
+
   // Number part
   cv::Mat number_img;
   double roi_gray_mean = 255.0;
@@ -69,6 +76,17 @@ struct Armor
   float confidence;
   std::string classfication_result;
 };
+
+// Calibrated printed #4: 76 x 97 mm ink bounds, right stem at 80% width,
+// crossbar bottom at 78% height. Scale follows the measured digit-height parameter.
+inline std::array<cv::Vec3d, 4> stickerModelPoints(double height)
+{
+  const double width = height * (0.076 / 0.097);
+  return {cv::Vec3d(0, -0.30 * width, 0.5 * height),
+    cv::Vec3d(0, -0.30 * width, -0.5 * height),
+    cv::Vec3d(0, 0.5 * width, -0.28 * height),
+    cv::Vec3d(0, -0.5 * width, -0.28 * height)};
+}
 
 }  // namespace rm_auto_aim
 

@@ -112,10 +112,13 @@ void ArmorDetectorNode::imageCallback(const sensor_msgs::msg::Image::ConstShared
     text_marker_.id = 0;
 
     // One nonblocking capture-time TF lookup per image, shared by all armors.
-    // TF maps odom vectors into the optical frame; translation stays from IPPE.
+    // TF maps odom vectors into the optical frame; stickers need this gravity
+    // direction for both orientation and metric translation.
     cv::Matx33d odom_to_camera;
     bool have_gravity_tf = false;
-    if (use_ba_yaw_opt_ && !armors.empty()) {
+    const bool have_stickers = std::any_of(
+      armors.begin(), armors.end(), [](const Armor & armor) {return armor.sticker_pose;});
+    if (!armors.empty() && (use_ba_yaw_opt_ || have_stickers)) {
       geometry_msgs::msg::TransformStamped transform;
       bool have_transform = false;
       try {
@@ -152,10 +155,13 @@ void ArmorDetectorNode::imageCallback(const sensor_msgs::msg::Image::ConstShared
 
     auto_aim_interfaces::msg::Armor armor_msg;
     for (const auto & armor : armors) {
+      // A missing gravity transform cannot be replaced by a level camera at
+      // nonzero gimbal pitch/roll. Let the tracker handle the missing observation.
+      if (armor.sticker_pose && !have_gravity_tf) continue;
       cv::Mat rvec, tvec;
-      bool success = pnp_solver_->solvePnP(armor, rvec, tvec);
+      bool success = pnp_solver_->solvePnP(armor, rvec, tvec, have_gravity_tf ? &odom_to_camera : nullptr);
       if (success) {
-        if (have_gravity_tf) {
+        if (use_ba_yaw_opt_ && have_gravity_tf && !armor.sticker_pose) {
           pnp_solver_->optimizeYawInOdom(armor, odom_to_camera, rvec, tvec);
         }
         // Fill basic info
@@ -248,6 +254,12 @@ std::unique_ptr<Detector> ArmorDetectorNode::initDetector()
 
   auto detector = std::make_unique<Detector>(binary_thres, detect_color, l_params, a_params);
 
+  detector->sticker_only_mode = declare_parameter("sticker_only_mode", false);
+  detector->sticker_target_number = declare_parameter<std::string>("sticker_target_number", "4");
+  detector->sticker_digit_height_m = declare_parameter("sticker_digit_height_m", 0.100);
+  detector->sticker_classifier_threshold =
+    declare_parameter("sticker_classifier_threshold", 0.70);
+
   // Init classifier
   auto pkg_path = ament_index_cpp::get_package_share_directory("armor_detector");
   auto model_path = pkg_path + "/model/mlp.onnx";
@@ -277,6 +289,12 @@ std::vector<Armor> ArmorDetectorNode::detectArmors(
   detector_->classifier->allow_blank_armor = get_parameter("allow_blank_armor").as_bool();
   detector_->classifier->blank_max_mean = get_parameter("blank_max_mean").as_double();
   detector_->classifier->blank_max_std = get_parameter("blank_max_std").as_double();
+
+  detector_->sticker_only_mode = get_parameter("sticker_only_mode").as_bool();
+  detector_->sticker_target_number = get_parameter("sticker_target_number").as_string();
+  detector_->sticker_digit_height_m = get_parameter("sticker_digit_height_m").as_double();
+  detector_->sticker_classifier_threshold =
+    get_parameter("sticker_classifier_threshold").as_double();
 
   auto armors = detector_->detect(img);
 

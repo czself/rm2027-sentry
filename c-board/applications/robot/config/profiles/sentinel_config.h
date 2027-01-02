@@ -24,6 +24,10 @@
  * 遥控手动投送体输出不受此开关影响。 */
 #define SENTINEL_AUTO_DELIVER_ENABLED 0U
 
+/* AF 上电默认开启操作手触发的相位门控；连发仍须 SC=UP 且 SD=UP。
+ * 此开关不授予自主投送权限，AF 0/1 仍可在 RAM 中切换。 */
+#define VISION_PHASE_FIRE_GATE_DEFAULT 1U
+
 /* [核心-联锁] Sentry 目标策略模式。
  * 0 = 仅视觉目标，1 = 所有已跟踪目标（调试用）。
  * 正式比赛必须为 0。 */
@@ -68,10 +72,35 @@
  * 硬件就绪后改为 1。 */
 #define SENTINEL_REQUIRE_REFEREE 0U
 
-/* [标定] 60 mm 摩擦轮 @ 7000 rpm（轮缘 21.99 m/s），CAD 枪口距 Pitch 轴
- * 194.8 mm（约 195 mm）；无有效裁判弹速时暂用 3 m 等效 19.8 m/s，待实弹复验。 */
-#define SENTINEL_FALLBACK_PELLET_SPEED_MPS 19.8f
+/* [标定] 60 mm 摩擦轮 @ 7000 rpm（轮缘 21.99 m/s，约 4% 滑移 -> 21.1 m/s），枪口距 Pitch 轴 194.8 mm。
+ * 结合 fs13/fs14 5.03 m 实弹与 2–5 m 均衡外参（pitch=-0.0623 rad），回退 21.1 m/s + k=0.020 /m。 */
+#define SENTINEL_FALLBACK_PELLET_SPEED_MPS 21.1f
 #define GIMBAL_MUZZLE_FORWARD_M 0.1948f
+
+/* [核心-摩擦轮转速] -733.0383 rad/s = -7000 rpm；负号对应本车安装方向。 */
+#define FRICTION_TARGET_SPEED_RAD_S (-733.0383f)
+
+/* [连射刚度] 提高摩擦轮速度环刚度与积分，消除 50 发连射时的稳态/连续掉速下坠。
+ * 95.49297 = 10 command/rpm（原 5），Ki=120（Ti≈0.8 s），限幅 12000（C620 73%）。 */
+#define FRICTION_SPEED_KP       95.49297f
+#define FRICTION_SPEED_KI       120.0f
+#define FRICTION_SPEED_MAX_OUT  12000.0f
+
+/* [标定] 9 槽拨盘：360/9=40 deg，电机侧 1440 deg/发。
+ * [核心-手动连发] 9 发/s = 12960 deg/s = 2160 rpm，约 111 ms/发；
+ * 目标每 ms 增加 100 deg/s，约 130 ms 升至全速（不含电机跟随时间）。 */
+#define LOADER_OUTPUT_STEP_DEG               40.0f
+/* AF1: 32 deg cutoff + ~8.5 deg braking coast = ~40.5 deg (one tooth).
+ * af1_test2/3/4: 40 deg cutoff advanced 48.3-48.9 deg at ~14500 motor deg/s.
+ * Manual continuous and the 40 deg single-shot geometry remain unchanged. */
+#define LOADER_PHASE_WINDOW_STEP_DEG         32.0f
+#define LOADER_CONTINUOUS_DELIVERIES_PER_S   9.0f
+#define LOADER_CONTINUOUS_SLEW_PER_MS        100.0f
+/* [保护] C610 最大命令 10000 的 60%；积分限幅取总输出限幅的 30%。 */
+#define LOADER_SPEED_MAX_OUT                 6000.0f
+#define LOADER_SPEED_I_MAX                   1800.0f
+/* [保护-卡弹] 反转直接下发速度，保留原 -7200 deg/s、120 ms 的恢复幅度。 */
+#define LOADER_JAM_REVERSE_SPEED_DEG_S        (-7200.0f)
 
 /* 实弹试射默认开启，无需在线命令；BC 0 可关闭，BC 1 [speed [drag_k]] 可调整。
  * 不指定在线弹速时优先使用有效裁判弹速，否则使用上述回退值。 */
@@ -82,7 +111,7 @@
 #define VISION_BALLISTIC_DEFAULT_SPEED_MPS SENTINEL_FALLBACK_PELLET_SPEED_MPS
 #endif
 #ifndef VISION_BALLISTIC_AIR_DRAG_K
-#define VISION_BALLISTIC_AIR_DRAG_K     0.025f
+#define VISION_BALLISTIC_AIR_DRAG_K     0.020f
 #endif
 #ifndef VISION_BALLISTIC_MAX_COMP_DEG
 #define VISION_BALLISTIC_MAX_COMP_DEG   15.0f
@@ -129,16 +158,16 @@
 #define PITCH_SPEED_MAX_OUT            15000.0f
 #define PITCH_SPEED_I_MAX              12000.0f
 
+/* Fresh 25.2 V battery: no 10.9 Hz buzz; gyro_std 5.16 -> 0.51 deg/s. */
 #define PITCH_ANGLE_KP                 60.0f
 #define PITCH_ANGLE_KI                 0.0f
 #define PITCH_ANGLE_KD                 0.60f
 #define PITCH_SPEED_KP                 55.0f
-/* 2026-12-16 无雷达 2D 四角回锁：1.1s 时约 ±1.2° 静摩擦慢收尾，Ki 55→75。
- * 其余 Pitch PID 与重力/弹性前馈保持上述实测值，待实板复验收尾与稳定性。 */
 #define PITCH_SPEED_KI                 75.0f
 #define PITCH_SPEED_KD                 0.0f
 
-/* 2026-12-15 2.91m 边缘阶跃提速标定（-14°/-17° 纯运动 150~200ms、超调 <=0.14°、gstd 0.51~0.62） */
+/* Fresh 25.2 V battery: no 22500-command saturation oscillation;
+ * gyro_std 14.80 -> 0.98 deg/s, err_rms 0.07 deg, TF span 0.02 deg. */
 #define YAW_ANGLE_KP                   32.0f
 #define YAW_ANGLE_KI                   0.0f
 #define YAW_ANGLE_KD                   0.95f
@@ -146,12 +175,13 @@
 #define YAW_SPEED_KI                   15.0f
 #define YAW_SPEED_KD                   0.0f
 
-/* 151-frame spin capture: mean (speed PID + FF)=-6277.465 at 5.663780 rad/s,
- * giving 1108.353 command/(rad/s). Round to 1110; this is command, not Nm/A.
- * 7.5 rad/s needs 8325, below 9000. Reserve the full PID + FF <= 30000. */
-#define YAW_BASE_RATE_CURRENT_FF_K      1110.0f
-#define YAW_BASE_RATE_CURRENT_FF_MAX    9000.0f
-#define YAW_SPEED_MAX_OUT              21000.0f
+/* axisy2: wz=+7.22 rad/s, base_rate=+5.625 rad/s; ff_mean=-6244,
+ * out_mean=+861, total_needed approx -5382, ideal K=956.9 command/(rad/s).
+ * Round to 960; 7.5 rad/s needs 7200 < 7500 (300 command units of FF headroom).
+ * Reallocate 1500 to PID: 22500 + 7500 = 30000, the GM6020 command limit. */
+#define YAW_BASE_RATE_CURRENT_FF_K      960.0f
+#define YAW_BASE_RATE_CURRENT_FF_MAX    7500.0f
+#define YAW_SPEED_MAX_OUT              22500.0f
 /* Updated by the 20 ms control task: tau=-20/log(0.45)=25.05 ms.
  * DC group delay=16.36 ms; alternating-sample noise gain=0.379. */
 #define YAW_BASE_RATE_FF_LPF            0.45f
@@ -169,9 +199,15 @@
 #define VISION_TARGET_LEAD_MS          65U
 /* VF <0..2>: target angular speed into the speed PID reference. */
 #define VISION_SPEED_FF_GAIN           1.0f
-/* Loader-to-muzzle delay; applied only while ballistic compensation is on. */
-#define VISION_FIRE_MECH_DELAY_MS      35U
+/* af1_test1: first release was 118.7 ms early with the 150 ms lead.
+ * The -14 deg window edge already leads center by ~95 ms; reduce lead by
+ * 110 ms for the measured 110-120 ms direct-speed launch (jitter ~25 ms). */
+#define VISION_FIRE_MECH_DELAY_MS      40.0f
 #define VISION_LEAD_EXTRAP_ENABLE      1U
+
+/* af1_test1 / 3.14 m calibration; PT/YT remain runtime-adjustable. */
+#define VISION_PITCH_TRIM_DEFAULT_DEG  5.90f
+#define VISION_YAW_TRIM_DEFAULT_DEG    1.25f
 
 /* Stage 2: gimbal_odom TF + aim_at_armor_center=false 同步启用；AS 可在线切换。 */
 #ifndef VISION_ANTISPIN_MODE

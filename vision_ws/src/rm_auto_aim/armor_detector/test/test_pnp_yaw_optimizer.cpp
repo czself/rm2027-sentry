@@ -2,6 +2,7 @@
 #include "armor_detector/pnp_solver.hpp"
 
 #include <opencv2/calib3d.hpp>
+#include <opencv2/imgproc.hpp>
 #include <tf2/LinearMath/Matrix3x3.h>
 
 #include <algorithm>
@@ -84,6 +85,30 @@ rm_auto_aim::Armor projectArmor(
 int main()
 {
   rm_auto_aim::PnPSolver solver(intrinsics,distortion);
+  // Exact ink landmarks verify joint translation/yaw with the same gravity TF
+  // used in the live node; LED fixtures below keep exercising the old solver.
+  for (double yaw : {-50.,-25.,0.,25.,50.}) {
+    const cv::Matx33d camera=optical_from_gimbal*rotation(.1,-.06,-.05).t();
+    rm_auto_aim::Armor sticker{}; sticker.sticker_pose=true; sticker.sticker_digit_height_m=.097;
+    const auto model=rm_auto_aim::stickerModelPoints(.097);
+    std::vector<cv::Point3d> object;for(const auto &p:model)object.emplace_back(p[0],p[1],p[2]);
+    cv::Mat expected_r;cv::Rodrigues(cv::Mat(camera*rotation(yaw*rad,15*rad,0)),expected_r);
+    cv::Vec3d expected_t=camera*cv::Vec3d(2.56,.2,.1);
+    std::vector<cv::Point2d> image;cv::projectPoints(object,expected_r,expected_t,
+      cv::Mat(intrinsics).reshape(1,3),distortion,image);
+    for(int i=0;i<4;++i)sticker.sticker_points[i]=image[i];
+    sticker.sticker_digit_rect=cv::boundingRect(std::vector<cv::Point2f>(image.begin(),image.end()));
+    const std::vector<cv::Point3d> card={{0,.0675,-.0625},{0,.0675,.0625},
+      {0,-.0675,.0625},{0,-.0675,-.0625}};
+    cv::projectPoints(card,expected_r,expected_t,cv::Mat(intrinsics).reshape(1,3),distortion,image);
+    sticker.left_light.bottom=image[0]; sticker.left_light.top=image[1];
+    sticker.right_light.top=image[2]; sticker.right_light.bottom=image[3];
+    cv::Mat r,t;require(solver.solvePnP(sticker,r,t,&camera),"Sticker pose rejected");
+    require(std::abs(trackerYaw(camera,r)/rad-yaw)<.02,"Sticker yaw inaccurate");
+    require(cv::norm(t-cv::Mat(expected_t))<.001,"Sticker metric translation inaccurate");
+    cv::Matx33d invalid=camera; invalid(0,0)=NAN;
+    require(!solver.solvePnP(sticker,r,t,&invalid),"Sticker accepted invalid gravity TF");
+  }
   unsigned cases=0, accepted=0;
   double max_error=0, total_us=0;
   const std::array<std::array<double,2>,4> tilts = {{{{-20,-10}},{{-20,10}},

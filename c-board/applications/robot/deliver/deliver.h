@@ -66,6 +66,14 @@ bool Deliver_Init(void);
 void Deliver_Update(Input_Data_t *input);
 
 /**
+ * @brief 调参串口请求一次单发，成功入队返回 true。停机清空队列。
+ */
+bool Deliver_RequestDebugSingleShot(void);
+
+/** Request one bench shot only while armed, friction-ready and idle. */
+bool Deliver_RequestBenchSingleShot(void);
+
+/**
  * @brief 投送停止
  */
 void Deliver_Stop(void);

@@ -140,11 +140,14 @@ bool Gimbal_GetVisionTargetLeadMs(float *lead_ms);
 bool Gimbal_SetVisionSpeedFfGain(float gain);
 bool Gimbal_GetVisionSpeedFfGain(float *gain);
 
-/** AF 0/1: RAM-only auto-delivery enable; compile-time default remains off.
+/** AF 0/1: RAM-only operator-triggered phase gating.
+ * Sentinel boots with VISION_PHASE_FIRE_GATE_DEFAULT; SC/SD remain required.
  * Toggling resets authorization. Unsupported profiles return false. */
 bool Gimbal_SetSentinelAutoDeliverEnabled(bool enabled);
 bool Gimbal_IsSentinelAutoDeliverEnabled(void);
 bool Gimbal_IsSentinelFireAuthorized(void);
+/** Target phase window only; independent of friction/alignment/AF authorization. */
+bool Gimbal_IsSentinelFireWindowOpen(void);
 
 /** AS 0/1/2: disabled / automatic plate selection / spinning center-lock.
  *  Off by default until host TF and EKF rotor-center output are configured.

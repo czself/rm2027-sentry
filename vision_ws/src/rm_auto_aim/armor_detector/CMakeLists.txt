@@ -54,12 +54,20 @@ if(BUILD_TESTING)
   target_link_libraries(test_node_startup ${PROJECT_NAME})
 
   ament_add_gtest(test_number_cls test/test_number_cls.cpp)
-  target_link_libraries(test_number_cls ${PROJECT_NAME})
+  target_link_libraries(test_number_cls ${PROJECT_NAME} ament_index_cpp::ament_index_cpp)
+
+  ament_add_gtest(test_sticker_detector test/test_sticker_detector.cpp)
+  target_link_libraries(test_sticker_detector ${PROJECT_NAME} ament_index_cpp::ament_index_cpp)
 
   add_executable(test_pnp_yaw_optimizer test/test_pnp_yaw_optimizer.cpp)
   target_compile_options(test_pnp_yaw_optimizer PRIVATE -Wextra)
   target_link_libraries(test_pnp_yaw_optimizer ${PROJECT_NAME})
   add_test(NAME test_pnp_yaw_optimizer COMMAND test_pnp_yaw_optimizer)
+
+  add_executable(test_sticker_pose test/test_sticker_pose.cpp)
+  target_compile_options(test_sticker_pose PRIVATE -Wextra)
+  target_link_libraries(test_sticker_pose ${PROJECT_NAME})
+  add_test(NAME test_sticker_pose COMMAND test_sticker_pose)
 
 endif()
 

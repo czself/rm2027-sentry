@@ -613,6 +613,50 @@ static void CheckHysteresisAndIdentity(void)
     CHECK(!Solve(&state, &cfg, t).spin_active);
 }
 
+static void CheckCenterLockHysteresis(void)
+{
+    GimbalAntiSpinConfig cfg = DefaultConfig();
+    cfg.center_lock_rad_s = 2.0f;
+    cfg.center_lock_exit_rad_s = 1.4f;
+    CHECK(GimbalAntiSpin_ConfigValid(&cfg));
+    GimbalAntiSpinState state;
+    GimbalAntiSpin_Reset(&state);
+    Target t = DefaultTarget();
+    t.v_yaw = 1.9f;
+    CHECK(!Solve(&state, &cfg, t).center_locked);
+    t.v_yaw = 2.0f;
+    CHECK(Solve(&state, &cfg, t).center_locked && state.center_locked);
+    const float speeds[] = {2.576f, 2.276f, 2.876f, 1.9f, 1.4f};
+    for (unsigned i = 0; i < sizeof(speeds) / sizeof(speeds[0]); ++i) {
+        t.v_yaw = speeds[i];
+        CHECK(Solve(&state, &cfg, t).center_locked);
+    }
+    t.v_yaw = 1.39f;
+    CHECK(!Solve(&state, &cfg, t).center_locked && !state.center_locked);
+    t.v_yaw = 1.8f;
+    CHECK(!Solve(&state, &cfg, t).center_locked);
+    t.v_yaw = -2.576f;
+    CHECK(Solve(&state, &cfg, t).center_locked);
+    t.v_yaw = -1.6f;
+    CHECK(Solve(&state, &cfg, t).center_locked);
+    ++t.target_id;
+    CHECK(!Solve(&state, &cfg, t).center_locked); /* Identity clears the latch. */
+    t.v_yaw = 2.576f;
+    CHECK(Solve(&state, &cfg, t).center_locked);
+    t.mode = 0;
+    CHECK(!Solve(&state, &cfg, t).center_locked && !state.center_locked);
+    t.mode = 1; t.v_yaw = 1.8f;
+    CHECK(!Solve(&state, &cfg, t).center_locked);
+    cfg.center_lock_exit_rad_s = 2.0f;
+    CHECK(!GimbalAntiSpin_ConfigValid(&cfg));
+    cfg.center_lock_exit_rad_s = 0.9f;
+    CHECK(!GimbalAntiSpin_ConfigValid(&cfg));
+    cfg.center_lock_exit_rad_s = -1.0f;
+    CHECK(!GimbalAntiSpin_ConfigValid(&cfg));
+    cfg.center_lock_exit_rad_s = 0.0f;
+    CHECK(GimbalAntiSpin_ConfigValid(&cfg)); /* Old initializers retain their behavior. */
+}
+
 static void CheckClampsAndFallbacks(void)
 {
     const GimbalAntiSpinConfig cfg = DefaultConfig();
@@ -674,6 +718,7 @@ static void CheckClampsAndFallbacks(void)
         offsetof(GimbalAntiSpinConfig, spin_enter_rad_s),
         offsetof(GimbalAntiSpinConfig, spin_exit_rad_s),
         offsetof(GimbalAntiSpinConfig, center_lock_rad_s),
+        offsetof(GimbalAntiSpinConfig, center_lock_exit_rad_s),
         offsetof(GimbalAntiSpinConfig, max_predict_s),
         offsetof(GimbalAntiSpinConfig, min_radius_m),
         offsetof(GimbalAntiSpinConfig, max_radius_m),
@@ -870,6 +915,52 @@ static void CheckLongRangePrediction(void)
 
 int main(void)
 {
+    {
+        GimbalAntiSpinConfig cfg = DefaultConfig();
+        cfg.spin_enter_rad_s = 1.5f;
+        cfg.spin_exit_rad_s = 1.0f;
+        cfg.center_lock_rad_s = 2.0f;
+        cfg.center_lock_exit_rad_s = 1.4f;
+        GimbalAntiSpinState state;
+        GimbalAntiSpin_Reset(&state);
+        GimbalAntiSpinRequest request = {
+            .mode = 1U, .target_id = 4U, .panels_num = 4U,
+            .x = 3.14f, .r1 = 0.245f, .r2 = 0.253f,
+            .v_yaw = 2.576f, .lead_s = 0.065f,
+        };
+        const GimbalAntiSpinBallistics optical = {0};
+        GimbalAntiSpinResult out;
+        request.yaw = 12.0f * pi / 180.0f - request.v_yaw * request.lead_s;
+        CHECK(GimbalAntiSpin_FireWindowAtAge(&state, &cfg, &request, &optical, 0U, 200U, &out));
+        CHECK(out.center_locked);
+        CHECK(fabsf(out.best_plate_angle_deg - 12.0f) < 0.001f);
+        /* Same packet: 20 ms later the phase has crossed the 14 degree edge. */
+        CHECK(!GimbalAntiSpin_FireWindowAtAge(&state, &cfg, &request, &optical, 20U, 200U, &out));
+        CHECK(!out.fire_window_ok);
+        CHECK(fabsf(out.best_plate_angle_deg - (12.0f + 2.576f * 0.020f * 180.0f/pi)) < 0.001f);
+        request.yaw = -request.v_yaw * (request.lead_s + 0.200f);
+        CHECK(GimbalAntiSpin_FireWindowAtAge(&state, &cfg, &request, &optical, 200U, 200U, &out));
+        CHECK(!GimbalAntiSpin_FireWindowAtAge(&state, &cfg, &request, &optical, 201U, 200U, &out));
+        CHECK(!out.fire_window_ok && !out.ekf_reconstructed);
+        CHECK(!GimbalAntiSpin_FireWindowAtAge(&state, &cfg, &request, &optical, UINT32_MAX, 200U, &out));
+        const GimbalAntiSpinBallistics ballistic = {
+            .enabled = true, .speed_mps = 21.1f, .drag_k = 0.020f,
+            .max_comp_deg = 12.0f, .mech_delay_s = 0.150f, .muzzle_forward_m = 0.1948f,
+        };
+        const GimbalBallisticSolution flight = Gimbal_BallisticSolve(
+            request.x - request.r1, 0.0f, 0.0f, 0.0f, 0.0f,
+            ballistic.speed_mps, ballistic.drag_k, ballistic.max_comp_deg,
+            ballistic.muzzle_forward_m);
+        CHECK(flight.valid && !flight.clamped);
+        request.yaw = 12.0f * pi / 180.0f - request.v_yaw *
+            (request.lead_s + ballistic.mech_delay_s + flight.flight_time_s);
+        CHECK(GimbalAntiSpin_FireWindowAtAge(&state, &cfg, &request, &ballistic, 0U, 200U, &out));
+        CHECK(!GimbalAntiSpin_FireWindowAtAge(&state, &cfg, &request, &ballistic, 20U, 200U, &out));
+        request.r1 = NAN;
+        CHECK(!GimbalAntiSpin_FireWindowAtAge(&state, &cfg, &request, &optical, 0U, 200U, &out));
+        CHECK(!out.fire_window_ok);
+    }
+    CheckCenterLockHysteresis();
     CheckLongRangePrediction();
     CheckCoupledBallistics();
     CheckSlowPhaseAndRates();

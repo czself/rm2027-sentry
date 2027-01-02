@@ -41,6 +41,16 @@ void TuningTelemetry_RxDrain(TuningTelemetryRx *rx,
     }
 }
 
+bool TuningTelemetry_IsBenchSingleShotCommand(const char *line)
+{
+    return line != NULL && strcmp(line, "FS") == 0;
+}
+
+bool TuningTelemetry_ParseFireCommand(const char *line)
+{
+    return line != NULL && strcmp(line, "FIRE") == 0;
+}
+
 bool TuningTelemetry_ParseAutoFireCommand(const char *line, bool *enabled)
 {
     if (line == NULL || enabled == NULL || line[0] != 'A' || line[1] != 'F') {
@@ -592,6 +602,14 @@ static void TuningTelemetry_ProcessCommand(const char *line)
 
     if (TuningTelemetry_ParseVisionSpeedFfCommand(line, &speed_ff_gain)) {
         (void)Gimbal_SetVisionSpeedFfGain(speed_ff_gain);
+        return;
+    }
+    if (TuningTelemetry_IsBenchSingleShotCommand(line)) {
+        (void)Deliver_RequestBenchSingleShot();
+        return;
+    }
+    if (TuningTelemetry_ParseFireCommand(line)) {
+        (void)Deliver_RequestDebugSingleShot();
         return;
     }
     if (TuningTelemetry_ParseAutoFireCommand(line, &auto_deliver_enabled)) {

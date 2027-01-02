@@ -17,7 +17,8 @@ static SentinelFireAuthInput Ready(void)
 {
     return (SentinelFireAuthInput){
         .now_ms = 100U, .motors_healthy = true, .safety_armed = true,
-        .auto_deliver_switch = true, .target_valid = true, .target_fresh = true,
+        .auto_deliver_switch = (VISION_PHASE_FIRE_GATE_DEFAULT != 0U),
+        .target_valid = true, .target_fresh = true,
         .target_deliver_advice = true, .target_stable = true,
         .gimbal_aligned = true, .referee_allows = true, .heat_allows = true,
         .pellets_allow = true, .friction_ready = true,
@@ -125,6 +126,8 @@ static void TestUnclampedSolvedReference(void)
 
 int main(void)
 {
+    CHECK(VISION_PHASE_FIRE_GATE_DEFAULT == 1U);
+    CHECK(SENTINEL_AUTO_DELIVER_ENABLED == 0U);
     TestAdaptiveWindow();
     TestUnclampedSolvedReference();
     SentinelFireAuthState state;
@@ -165,7 +168,7 @@ int main(void)
 
     /* The phase window is a necessary gate even when the host advises fire. */
     const GimbalAntiSpinConfig spin_config = {
-        1.5f, 1.0f, 2.5f, GIMBAL_ANTISPIN_MAX_PREDICT_S, 0.12f, 0.5f, 18.0f};
+        1.5f, 1.0f, 2.5f, GIMBAL_ANTISPIN_MAX_PREDICT_S, 0.12f, 0.5f, 18.0f, 0.0f};
     GimbalAntiSpinState spin;
     GimbalAntiSpin_Reset(&spin);
     GimbalAntiSpinResult aim;

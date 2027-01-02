@@ -18,10 +18,10 @@ import numpy as np
 
 def _bullet_speed_from_env():
     try:
-        speed = float(os.environ.get("VISION_PREVIEW_BULLET_SPEED", "19.8"))
-        return speed if math.isfinite(speed) and 5.0 <= speed <= 100.0 else 19.8
+        speed = float(os.environ.get("VISION_PREVIEW_BULLET_SPEED", "21.1"))
+        return speed if math.isfinite(speed) and 5.0 <= speed <= 100.0 else 21.1
     except ValueError:
-        return 19.8
+        return 21.1
 
 
 BULLET_SPEED_MPS = _bullet_speed_from_env()
@@ -30,10 +30,20 @@ MECH_DELAY_S = 0.035
 G = 9.81  # Firmware uses 9.80665; this preview rounds it to 9.81.
 SPIN_ENTER_RAD_S = 1.5
 SPIN_EXIT_RAD_S = 1.0
-CENTER_LOCK_RAD_S = 2.5
-DEFAULT_HIT_DIST_M = 3.0
+CENTER_LOCK_ENTER_RAD_S = 2.0
+CENTER_LOCK_EXIT_RAD_S = 1.4
+PREVIEW_FPS = 30.0
 MAX_PREDICT_S = 0.35
 TARGET_STALE_S = 0.25
+
+
+def _spin_state(rate, spinning=False, center_locked=False):
+    """Match C-board's spin and center-lock hysteresis, including boundaries."""
+    speed = abs(rate)
+    spinning = speed >= (SPIN_EXIT_RAD_S if spinning else SPIN_ENTER_RAD_S)
+    center_locked = spinning and speed >= (
+        CENTER_LOCK_EXIT_RAD_S if center_locked else CENTER_LOCK_ENTER_RAD_S)
+    return spinning, center_locked
 
 
 def _vector3(value):
@@ -84,7 +94,7 @@ def predict_aim_point_odom(target_dict, bullet_speed_mps=BULLET_SPEED_MPS,
 
     Target fields follow auto_aim_interfaces/Target; vectors may be sequences
     or x/y/z dictionaries. Optional origin_odom defaults to zero. Optional
-    spinning carries the viewer's 1.5-enter/1.0-exit hysteresis across frames.
+    spinning and center_locked carry the firmware's two hysteresis states.
     All reconstruction happens in gravity-level gimbal_odom, never optical XY.
     """
     center = _vector3(target_dict["position"])
@@ -102,9 +112,8 @@ def predict_aim_point_odom(target_dict, bullet_speed_mps=BULLET_SPEED_MPS,
         raise ValueError("Negative mechanical delay")
 
     reconstruct = panels in (2, 3, 4) and 0.12 <= r1 <= 0.50
-    spinning = (abs(rate) >= SPIN_EXIT_RAD_S if target_dict.get("spinning", False)
-                else abs(rate) >= SPIN_ENTER_RAD_S)
-    center_locked = spinning and abs(rate) >= CENTER_LOCK_RAD_S
+    spinning, center_locked = _spin_state(
+        rate, target_dict.get("spinning", False), target_dict.get("center_locked", False))
     mode = "CENTER" if center_locked else "PLATE" if spinning else "LOCK"
     phase_rate = rate if spinning or abs(rate) >= 0.35 else 0.0
     current = center - np.array([r1 * math.cos(yaw), r1 * math.sin(yaw), 0.0])
@@ -194,18 +203,27 @@ def draw_aim_overlay(bgr_img, K, D, R_cam_from_odom, t_cam_from_odom,
         return tuple(int(round(v)) for v in uv)
 
     prediction = None
-    if target_dict is not None and target_dict.get("tracking", True):
+    if not target_dict or not target_dict.get("tracking"):
+        status = "NO TRACK"
+    elif not target_dict.get("current_match"):
+        status = "PREDICTION ONLY - NO CURRENT MATCH"
+    else:
         try:
             target = dict(target_dict, origin_odom=t_odom_from_gimbal)
             prediction = predict_aim_point_odom(target, bullet_speed_mps)
         except (KeyError, TypeError, ValueError, OverflowError):
             prediction = None
-    distance = prediction[2] if prediction is not None else DEFAULT_HIT_DIST_M
+        status = "PREVIEW UNAVAILABLE"
+    if prediction is None:
+        cv2.putText(bgr_img, status, (10, 56), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.62, (0, 190, 255), 2, cv2.LINE_AA)
+        return bgr_img
+    aim, current, distance, tof, mode = prediction
     hit = compute_barrel_hit_point_odom(
         R_odom_from_gimbal, t_odom_from_gimbal, distance, bullet_speed_mps)
     hit_uv = project(hit)
-    aim_uv = project(prediction[0]) if prediction is not None else None
-    current_uv = project(prediction[1]) if prediction is not None else None
+    aim_uv = project(aim)
+    current_uv = project(current)
     cyan, green = (255, 255, 0), (0, 255, 0)
     if visible(aim_uv) and visible(current_uv):
         if math.dist(aim_uv, current_uv) > 8.0:
@@ -216,7 +234,7 @@ def draw_aim_overlay(bgr_img, K, D, R_cam_from_odom, t_cam_from_odom,
         cv2.circle(bgr_img, (u, v), 9, green, 2, cv2.LINE_AA)
         cv2.line(bgr_img, (u - 4, v - 4), (u + 4, v + 4), green, 1, cv2.LINE_AA)
         cv2.line(bgr_img, (u - 4, v + 4), (u + 4, v - 4), green, 1, cv2.LINE_AA)
-        cv2.putText(bgr_img, "HIT", (u + 12, v + 18), cv2.FONT_HERSHEY_SIMPLEX,
+        cv2.putText(bgr_img, "EST", (u + 12, v + 18), cv2.FONT_HERSHEY_SIMPLEX,
                     0.55, green, 1, cv2.LINE_AA)
     if visible(aim_uv):
         u, v = pixel(aim_uv)
@@ -228,17 +246,14 @@ def draw_aim_overlay(bgr_img, K, D, R_cam_from_odom, t_cam_from_odom,
         cv2.putText(bgr_img, "AIM", (u + 17, v - 15), cv2.FONT_HERSHEY_SIMPLEX,
                     0.6, cyan, 1, cv2.LINE_AA)
 
-    legend = (f"Red:Cam  Yel:Barrel  Grn:HIT({bullet_speed_mps:.1f}m/s)  "
+    legend = (f"Red:Cam  Yel:Barrel  Grn:EST({bullet_speed_mps:.1f}m/s)  "
               "Cyn:AIM(pred)")
-    status = f"HIT@{DEFAULT_HIT_DIST_M:.1f}m (no target)"
-    if prediction is not None:
-        _, _, distance, tof, mode = prediction
-        delta = "--"
-        if aim_uv is not None and hit_uv is not None:
-            du, dv = (int(round(a - h)) for a, h in zip(aim_uv, hit_uv))
-            delta = f"({du:+d},{dv:+d})"
-        status = (f"AIM d={distance:.2f}m ToF={tof * 1000:.0f}ms "
-                  f"vy={target_dict.get('v_yaw', 0.0):+.2f} [{mode}] dpx={delta}")
+    delta = "--"
+    if aim_uv is not None and hit_uv is not None:
+        du, dv = (int(round(a - h)) for a, h in zip(aim_uv, hit_uv))
+        delta = f"({du:+d},{dv:+d})"
+    status = (f"MODEL d={distance:.2f}m ToF={tof * 1000:.0f}ms "
+              f"vy={target_dict.get('v_yaw', 0.0):+.2f} [{mode}] dpx={delta}")
     for text, y in [(legend, 56), (status, 78)]:
         cv2.putText(bgr_img, text, (10, y), cv2.FONT_HERSHEY_SIMPLEX,
                     0.58, (230, 230, 230), 1, cv2.LINE_AA)
@@ -286,8 +301,30 @@ def _transform_rt(transform):
 
 latest_jpeg = None
 latest_seq = 0
+latest_renderer = None
+rendered_seq = -1
+rendered_jpeg = None
+render_lock = threading.Lock()
 cond = threading.Condition()
 stopping = threading.Event()
+
+
+def get_preview_frame():
+    """Render only on HTTP demand, sharing one JPEG across concurrent viewers.
+
+    Take the newest slot after acquiring the render lock. A slow viewer never
+    queues old frames and an idle server never decodes, projects or encodes.
+    """
+    global rendered_seq, rendered_jpeg
+    with render_lock:
+        with cond:
+            jpeg, seq, render = latest_jpeg, latest_seq, latest_renderer
+        if jpeg is None or render is None:
+            return jpeg, seq
+        if seq != rendered_seq:
+            rendered_jpeg = render()
+            rendered_seq = seq
+        return rendered_jpeg, seq
 
 
 def create_image_subscriber():
@@ -308,6 +345,7 @@ def create_image_subscriber():
             self.target_received = 0.0
             self.target_id = None
             self.spinning = False
+            self.center_locked = False
             self.tf_buffer = Buffer()
             self.tf_listener = TransformListener(self.tf_buffer, self)
             self.create_subscription(
@@ -331,21 +369,24 @@ def create_image_subscriber():
                 if (not msg.tracking or msg.id != self.target_id or
                         time.monotonic() - self.target_received > TARGET_STALE_S):
                     self.spinning = False
+                    self.center_locked = False
                 if msg.tracking:
-                    self.spinning = (abs(msg.v_yaw) >= SPIN_EXIT_RAD_S if self.spinning
-                                     else abs(msg.v_yaw) >= SPIN_ENTER_RAD_S)
+                    self.spinning, self.center_locked = _spin_state(
+                        msg.v_yaw, self.spinning, self.center_locked)
                 self.target_id = msg.id
                 self.target = {
                     "tracking": msg.tracking, "frame": msg.header.frame_id,
+                    # This tracker also publishes tracking=True while coasting.
+                    "current_match": bool(getattr(msg, "fire_advice", False)),
                     "position": (msg.position.x, msg.position.y, msg.position.z),
                     "velocity": (msg.velocity.x, msg.velocity.y, msg.velocity.z),
                     "yaw": msg.yaw, "v_yaw": msg.v_yaw, "armors_num": msg.armors_num,
                     "radius_1": msg.radius_1, "radius_2": msg.radius_2, "dz": msg.dz,
-                    "spinning": self.spinning}
+                    "spinning": self.spinning, "center_locked": self.center_locked}
                 self.target_received = time.monotonic()
 
         def cb(self, msg):
-            global latest_jpeg, latest_seq
+            global latest_jpeg, latest_seq, latest_renderer
             jpeg = bytes(msg.data)
             with self.state_lock:
                 camera = self.camera_info
@@ -355,14 +396,21 @@ def create_image_subscriber():
             # Do not reinterpret other frames as gimbal_odom EKF centers.
             if target is not None and target["frame"] != "gimbal_odom":
                 target = None
-            camera_frame = msg.header.frame_id
+            with cond:
+                latest_jpeg = jpeg
+                latest_renderer = lambda: self.render_frame(jpeg, msg.header, camera, target)
+                latest_seq += 1
+                cond.notify_all()
+
+        def render_frame(self, jpeg, header, camera, target):
+            camera_frame = header.frame_id
             if camera is not None and camera_frame and camera["frame"] == camera_frame:
                 try:
                     camera_tf = self.tf_buffer.lookup_transform(
                         camera_frame, "gimbal_link", Time())
                     try:
                         odom_tf = self.tf_buffer.lookup_transform(
-                            "gimbal_odom", "gimbal_link", Time.from_msg(msg.header.stamp))
+                            "gimbal_odom", "gimbal_link", Time.from_msg(header.stamp))
                     except TransformException:
                         odom_tf = self.tf_buffer.lookup_transform(
                             "gimbal_odom", "gimbal_link", Time())
@@ -371,10 +419,7 @@ def create_image_subscriber():
                                          _transform_rt(odom_tf.transform))
                 except (TransformException, ValueError):
                     pass  # TF startup/dropout: serve the original JPEG unchanged.
-            with cond:
-                latest_jpeg = jpeg
-                latest_seq += 1
-                cond.notify_all()
+            return jpeg
 
     return ImgSub()
 
@@ -401,8 +446,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(html)
             return
         if path == "/snapshot":
-            with cond:
-                frame = latest_jpeg
+            frame, _ = get_preview_frame()
             if frame is None:
                 self.send_error(503, "Waiting for first camera frame")
                 return
@@ -425,15 +469,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             )
             self.end_headers()
             last_sent = -1
+            next_frame_at = 0.0
             try:
                 while not stopping.is_set():
+                    # Wait before taking the newest slot, never buffer frames.
+                    if stopping.wait(max(0.0, next_frame_at - time.monotonic())):
+                        break
                     with cond:
                         cond.wait_for(lambda: stopping.is_set() or (
                             latest_jpeg is not None and latest_seq != last_sent), timeout=1.0)
                         if stopping.is_set():
                             break
-                        frame = latest_jpeg
-                        seq = latest_seq
+                    next_frame_at = time.monotonic() + 1.0 / PREVIEW_FPS
+                    frame, seq = get_preview_frame()
                     if frame is None or seq == last_sent:
                         continue
                     last_sent = seq
@@ -458,6 +506,7 @@ def main():
     import rclpy
     from rclpy.executors import ExternalShutdownException
 
+    cv2.setNumThreads(1)
     rclpy.init()
     node = server = thread = None
     stopping.clear()

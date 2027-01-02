@@ -36,6 +36,9 @@ public:
 
   void update(const Armors::SharedPtr & armors_msg);
 
+  // Prediction-only frames cannot restore a rejected estimate.
+  bool hasValidEstimate(bool allow_prediction) const;
+
   ExtendedKalmanFilter ekf;
 
   int tracking_thres;
@@ -63,6 +66,8 @@ public:
   double dz, another_r;
 
 private:
+  void constrainRadius();
+
   void initEKF(const Armor & a);
 
   void updateArmorsNum(const Armor & a);
@@ -78,6 +83,7 @@ private:
 
   int detect_count_ = 0;
   int lost_count_ = 0;
+  bool last_update_consistent_ = false;
 
   double last_yaw_;
 };

@@ -22,20 +22,25 @@ public:
     const std::array<double, 9> & camera_matrix,
     const std::vector<double> & distortion_coefficients);
 
-  // Get 3d position
-  bool solvePnP(const Armor & armor, cv::Mat & rvec, cv::Mat & tvec);
+  // LED IPPE, or joint sticker translation/yaw using capture-time gravity.
+  bool solvePnP(const Armor & armor, cv::Mat & rvec, cv::Mat & tvec,
+    const cv::Matx33d * odom_to_camera = nullptr);
 
   // Gravity-constrained 1-DOF yaw refinement. odom_to_camera maps inertial
-  // vectors into the image optical frame. Translation is held fixed; false
-  // leaves IPPE rvec untouched. Ground ROS pitch=+15deg, outpost=-15deg.
+  // vectors into the image optical frame. LED translation stays fixed; sticker
+  // translation is refitted with its ink landmarks. False preserves the input.
+  // Ground ROS pitch=+15deg, outpost=-15deg.
   bool optimizeYawInOdom(
     const Armor & armor, const cv::Matx33d & odom_to_camera,
-    cv::Mat & rvec, const cv::Mat & tvec);
+    cv::Mat & rvec, cv::Mat & tvec);
 
   // Calculate the distance between armor center and image center
   float calculateDistanceToCenter(const cv::Point2f & image_point);
 
 private:
+  bool solveStickerPose(
+    const Armor & armor, const cv::Matx33d & odom_to_camera, cv::Mat & rvec, cv::Mat & tvec);
+
   cv::Mat camera_matrix_;
   cv::Mat dist_coeffs_;
 

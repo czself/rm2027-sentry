@@ -28,6 +28,9 @@ public:
 
   void classify(std::vector<Armor> & armors);
 
+  // Raw model prediction: no ignore-list, armor-type or blank-panel fallback.
+  void classifySingle(const cv::Mat & bin_20x28, std::string & number, float & confidence);
+
   double threshold;
   bool allow_blank_armor = false;
   double blank_max_mean = 55.0;

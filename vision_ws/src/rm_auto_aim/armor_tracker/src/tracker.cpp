@@ -18,6 +18,12 @@
 
 namespace rm_auto_aim
 {
+namespace
+{
+constexpr double kMinRadius = 0.12;
+constexpr double kMaxRadius = 0.4;
+}  // namespace
+
 Tracker::Tracker(double max_match_distance, double max_match_yaw_diff)
 : tracker_state(LOST),
   tracked_id(std::string("")),
@@ -45,6 +51,7 @@ void Tracker::init(const Armors::SharedPtr & armors_msg)
   }
 
   initEKF(tracked_armor);
+  last_update_consistent_ = false;
   // A new target must not inherit confirmation/loss counts from the last one.
   detect_count_ = 0;
   lost_count_ = 0;
@@ -62,68 +69,82 @@ void Tracker::update(const Armors::SharedPtr & armors_msg)
   Eigen::VectorXd ekf_prediction = ekf.predict();
   RCLCPP_DEBUG(rclcpp::get_logger("armor_tracker"), "EKF predict");
 
+  // Radius is constant in prediction. An invalid prior remains untrusted
+  // even if the posterior projection brings its radius back into bounds.
+  const bool valid_prior =
+    ekf_prediction.allFinite() &&
+    ekf_prediction(8) >= kMinRadius && ekf_prediction(8) <= kMaxRadius;
+
   bool matched = false;
   // Use KF prediction as default target state if no matched armor is found
   target_state = ekf_prediction;
 
   if (!armors_msg->armors.empty()) {
-    // Find the closest armor with the same id
-    Armor same_id_armor;
-    int same_id_armors_count = 0;
-    auto predicted_position = getArmorPositionFromState(ekf_prediction);
-    double min_position_diff = DBL_MAX;
-    double yaw_diff = DBL_MAX;
+    // Associate a candidate AND its discrete plate index. A simultaneous
+    // second plate is a normal handoff, not a reason to suppress jump handling.
+    const double step = 2 * std::acos(-1.0) / static_cast<int>(tracked_armors_num);
+    double best_score = DBL_MAX;
+    long best_jump = 0;
+    bool found = false;
     for (const auto & armor : armors_msg->armors) {
-      // Only consider armors with the same id
-      if (armor.number == tracked_id) {
-        same_id_armor = armor;
-        same_id_armors_count++;
-        // Calculate the difference between the predicted position and the current armor position
-        auto p = armor.pose.position;
-        Eigen::Vector3d position_vec(p.x, p.y, p.z);
-        double position_diff = (predicted_position - position_vec).norm();
-        if (position_diff < min_position_diff) {
-          // Find the closest armor
-          min_position_diff = position_diff;
-          yaw_diff = abs(orientationToYaw(armor.pose.orientation) - ekf_prediction(6));
-          tracked_armor = armor;
-        }
+      if (armor.number != tracked_id) {
+        continue;
+      }
+      const double yaw = orientationToYaw(armor.pose.orientation);
+      const long jump = std::lround((yaw - ekf_prediction(6)) / step);
+      const double phase = ekf_prediction(6) + jump * step;
+      const bool alternate = tracked_armors_num == ArmorsNum::NORMAL_4 && jump % 2 != 0;
+      const double radius = alternate ? another_r : ekf_prediction(8);
+      const Eigen::Vector3d predicted(
+        ekf_prediction(0) - radius * std::cos(phase), ekf_prediction(2) - radius * std::sin(phase),
+        ekf_prediction(4) + (alternate ? dz : 0));
+      const auto & p = armor.pose.position;
+      const double position_diff = (predicted - Eigen::Vector3d(p.x, p.y, p.z)).norm();
+      const double yaw_diff = std::abs(angles::shortest_angular_distance(phase, yaw));
+      if (position_diff >= max_match_distance_ || yaw_diff >= max_match_yaw_diff_) {
+        continue;
+      }
+      const double los = std::atan2(p.y, p.x);
+      const double facing = angles::shortest_angular_distance(los, yaw);
+      const double score =
+        position_diff * position_diff / (max_match_distance_ * max_match_distance_) +
+        yaw_diff * yaw_diff / (max_match_yaw_diff_ * max_match_yaw_diff_) + 0.2 * facing * facing;
+      if (score < best_score) {
+        best_score = score;
+        best_jump = jump;
+        tracked_armor = armor;
+        found = true;
+        info_position_diff = position_diff;
+        info_yaw_diff = yaw_diff;
       }
     }
-
-    // Store tracker info
-    info_position_diff = min_position_diff;
-    info_yaw_diff = yaw_diff;
-
-    // Check if the distance and yaw difference of closest armor are within the threshold
-    if (min_position_diff < max_match_distance_ && yaw_diff < max_match_yaw_diff_) {
-      // Matched armor found
+    if (found) {
       matched = true;
-      auto p = tracked_armor.pose.position;
-      // Update EKF
-      double measured_yaw = orientationToYaw(tracked_armor.pose.orientation);
-      measurement = Eigen::Vector4d(p.x, p.y, p.z, measured_yaw);
-      target_state = ekf.update(measurement);
-      RCLCPP_DEBUG(rclcpp::get_logger("armor_tracker"), "EKF update");
-    } else if (same_id_armors_count == 1 && yaw_diff > max_match_yaw_diff_) {
-      // Matched armor not found, but there is only one armor with the same id
-      // and yaw has jumped, take this case as the target is spinning and armor jumped
-      tracked_armor = same_id_armor;
-      handleArmorJump(same_id_armor);
-      matched = true;
+      if (best_jump != 0) {
+        handleArmorJump(tracked_armor);
+      } else {
+        const auto & p = tracked_armor.pose.position;
+        measurement =
+          Eigen::Vector4d(p.x, p.y, p.z, orientationToYaw(tracked_armor.pose.orientation));
+        target_state = ekf.update(measurement);
+      }
+      last_yaw_ = target_state(6);
     } else {
-      // No matched armor found
-      RCLCPP_WARN(rclcpp::get_logger("armor_tracker"), "No matched armor found!");
+      info_position_diff = info_yaw_diff = DBL_MAX;
     }
   }
 
-  // Prevent radius from spreading
-  if (target_state(8) < 0.12) {
-    target_state(8) = 0.12;
-    ekf.setState(target_state);
-  } else if (target_state(8) > 0.4) {
-    target_state(8) = 0.4;
-    ekf.setState(target_state);
+  constrainRadius();
+
+  // Association checked the prior. Keep the independent posterior check
+  // before allowing this estimate or predictions based on it.
+  if (!valid_prior) {
+    last_update_consistent_ = false;
+  } else if (matched) {
+    last_update_consistent_ =
+      measurement.allFinite() && target_state.allFinite() &&
+      (getArmorPositionFromState(target_state) - measurement.head<3>()).norm() <
+      max_match_distance_;
   }
 
   // Tracking state machine
@@ -157,6 +178,40 @@ void Tracker::update(const Armors::SharedPtr & armors_msg)
   }
 }
 
+void Tracker::constrainRadius()
+{
+  const double radius = target_state(8);
+  if (!std::isfinite(radius) || (radius >= kMinRadius && radius <= kMaxRadius)) {
+    return;
+  }
+
+  // The observation is center - radius * direction. Changing only the
+  // radius would introduce an artificial residual in the next prediction.
+  const double bound = radius < kMinRadius ? kMinRadius : kMaxRadius;
+  const double delta = bound - radius;
+  const double c = std::cos(target_state(6));
+  const double s = std::sin(target_state(6));
+  target_state(0) += delta * c;
+  target_state(2) += delta * s;
+  target_state(8) = bound;
+
+  // Jacobian of the same map. On the clipped side the radius is constant.
+  // The next prediction adds the normal process noise again.
+  Eigen::Matrix<double, 9, 9> jacobian = Eigen::Matrix<double, 9, 9>::Identity();
+  jacobian(0, 6) = -delta * s;
+  jacobian(2, 6) = delta * c;
+  jacobian(0, 8) = -c;
+  jacobian(2, 8) = -s;
+  jacobian(8, 8) = 0.0;
+  ekf.projectState(target_state, jacobian);
+}
+
+bool Tracker::hasValidEstimate(bool allow_prediction) const
+{
+  return last_update_consistent_ && target_state.allFinite() &&
+         (tracker_state == TRACKING || (allow_prediction && tracker_state == TEMP_LOST));
+}
+
 void Tracker::initEKF(const Armor & a)
 {
   double xa = a.pose.position.x;
@@ -164,6 +219,7 @@ void Tracker::initEKF(const Armor & a)
   double za = a.pose.position.z;
   last_yaw_ = 0;
   double yaw = orientationToYaw(a.pose.orientation);
+  last_yaw_ = yaw;
 
   // Set initial position at 0.2m behind the target
   target_state = Eigen::VectorXd::Zero(9);
@@ -253,7 +309,6 @@ double Tracker::orientationToYaw(const geometry_msgs::msg::Quaternion & q)
   tf2::Matrix3x3(tf_q).getRPY(roll, pitch, yaw);
   // Make yaw change continuous (-pi~pi to -inf~inf)
   yaw = last_yaw_ + angles::shortest_angular_distance(last_yaw_, yaw);
-  last_yaw_ = yaw;
   return yaw;
 }
 
